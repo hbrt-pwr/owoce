@@ -7,3 +7,6 @@ staticfiles/
 .env
 CLAUDE.md
 .claude/
+.ruff_cache/
+.coverage
+dast-wyniki/

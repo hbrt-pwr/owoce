@@ -6,6 +6,8 @@ __pycache__
 *.pyc
 **/*.pyc
 db.sqlite3
+.ruff_cache
+.coverage
 media
 staticfiles
 .env
@@ -15,3 +17,8 @@ staticfiles
 docs
 deploy
 CLAUDE.md
+.github
+.gitattributes
+ci
+requirements-ci.txt
+pyproject.toml

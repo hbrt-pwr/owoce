@@ -83,6 +83,8 @@ az containerapp exec -g rg-owoce -n owoce --command "python manage.py createsupe
 Kolejne wdrożenia zmian w kodzie: `.\deploy\azure\3-wdrozenie.ps1` – buduje nowy obraz, uruchamia migracje
 i podmienia instancje aplikacji bez przerwy w działaniu.
 
+Zwykłą drogą wdrożenia jest CI/CD (krok 6, `6-cicd.ps1`) – opis w [ci-cd.md](ci-cd.md).
+
 ### Własna domena (krok 4)
 
 ```powershell

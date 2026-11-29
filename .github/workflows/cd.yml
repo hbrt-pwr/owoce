@@ -1,193 +1,99 @@
-
 name: Owocownik CD
 
+# Opis całego procesu: docs/ci-cd.md
 on:
-  workflow_run:
-    workflows: ["Owocownik CI"]
-    types: [completed]
+  push:
     branches: [main]
 
 permissions:
   contents: read
-  id-token: write
-
-concurrency:
-  group: owoce-production
-  cancel-in-progress: false
 
 jobs:
+  ci:
+    name: CI
+    uses: ./.github/workflows/ci.yml # zizmor: ignore[self-repository] zawsze ten sam commit co cd.yml
+    permissions:
+      contents: read
+      security-events: write
+
   deploy:
-    name: Deploy to Azure
+    name: Wdrożenie do Azure
+    needs: ci
+    # Bez skonfigurowanego OIDC (deploy/azure/6-cicd.ps1) wdrożenie jest pomijane.
+    if: vars.AZURE_CLIENT_ID != '' && vars.AZURE_TENANT_ID != '' && vars.AZURE_SUBSCRIPTION_ID != ''
     runs-on: ubuntu-latest
-
-    # Do wdrożenia potrzebne są dane OIDC od administratora Azure.
-    if: >-
-      github.event.workflow_run.conclusion == 'success' &&
-      github.event.workflow_run.head_repository.full_name == github.repository &&
-      vars.AZURE_CLIENT_ID != '' &&
-      vars.AZURE_TENANT_ID != '' &&
-      vars.AZURE_SUBSCRIPTION_ID != ''
-
+    timeout-minutes: 60
+    # Azure ufa tylko tokenom z tego środowiska, a środowisko wpuszcza tylko gałąź main.
+    environment:
+      name: production
+      url: https://owocownik.pl
+    permissions:
+      contents: read
+      id-token: write # token OIDC zamiast hasła do Azure
+    concurrency:
+      group: owoce-production
+      cancel-in-progress: false # przerwane w połowie wdrożenie byłoby gorsze niż spóźnione
     env:
-      RG: rg-owoce
-      ACR: acrowocefr7k2
-      IMAGE: acrowocefr7k2.azurecr.io/owoce
-      APP: owoce
-      JOB: owoce-init
-
+      VERSION: ${{ github.sha }}
     steps:
-      - name: Checkout deployed commit
-        uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.workflow_run.head_sha }}
+          persist-credentials: false
 
-      - name: Azure login (OIDC)
-        uses: azure/login@v2
+      - name: Czy to nadal najnowszy commit na main
+        id: latest
+        run: bash ci/cd/deploy.sh latest
+
+      - name: Pobranie obrazu sprawdzonego przez CI
+        if: steps.latest.outputs.deploy == 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: obraz
+
+      - name: Logowanie do Azure (OIDC)
+        if: steps.latest.outputs.deploy == 'true'
+        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
         with:
           client-id: ${{ vars.AZURE_CLIENT_ID }}
           tenant-id: ${{ vars.AZURE_TENANT_ID }}
           subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
 
-      - name: Build and push Docker image
-        shell: bash
-        run: |
-          set -euo pipefail
+      - name: Zapamiętanie obecnej wersji
+        if: steps.latest.outputs.deploy == 'true'
+        id: snapshot
+        run: bash ci/cd/deploy.sh snapshot
 
-          TAG="${{ github.event.workflow_run.head_sha }}"
-          IMAGE_REF="${IMAGE}:${TAG}"
+      - name: Wysłanie obrazu do ACR
+        if: steps.latest.outputs.deploy == 'true'
+        id: push
+        run: bash ci/cd/deploy.sh push owoce.tar.gz
 
-          echo "Budowanie obrazu ${IMAGE_REF}"
+      - name: Migracje bazy (zadanie owoce-init)
+        if: steps.latest.outputs.deploy == 'true'
+        id: migrate
+        env:
+          IMAGE_REF: ${{ steps.push.outputs.image }}
+        run: bash ci/cd/deploy.sh migrate
 
-          az acr login --name "$ACR"
+      - name: Nowa wersja aplikacji
+        if: steps.latest.outputs.deploy == 'true'
+        id: release
+        env:
+          IMAGE_REF: ${{ steps.push.outputs.image }}
+        run: bash ci/cd/deploy.sh release
 
-          docker build --platform linux/amd64 \
-            -t "$IMAGE_REF" .
+      - name: Sprawdzenie nowej wersji
+        if: steps.latest.outputs.deploy == 'true'
+        id: verify
+        env:
+          IMAGE_REF: ${{ steps.push.outputs.image }}
+        run: bash ci/cd/deploy.sh verify "$VERSION"
 
-          docker push "$IMAGE_REF"
-
-          echo "IMAGE_REF=$IMAGE_REF" >> "$GITHUB_ENV"
-
-      - name: Save previous application image
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          PREVIOUS_IMAGE=$(az containerapp show \
-            --resource-group "$RG" \
-            --name "$APP" \
-            --query "properties.template.containers[0].image" \
-            --output tsv)
-
-          if [[ -z "$PREVIOUS_IMAGE" || "$PREVIOUS_IMAGE" == "None" ]]; then
-            echo "Nie udało się odczytać poprzedniego obrazu."
-            exit 1
-          fi
-
-          echo "PREVIOUS_IMAGE=$PREVIOUS_IMAGE" >> "$GITHUB_ENV"
-          echo "Poprzedni obraz: $PREVIOUS_IMAGE"
-
-      - name: Update migration job
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          az containerapp job update \
-            --resource-group "$RG" \
-            --name "$JOB" \
-            --image "$IMAGE_REF"
-
-      - name: Run database migrations
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          echo "Uruchamiam zadanie $JOB"
-
-          EXECUTION=$(az containerapp job start \
-            --resource-group "$RG" \
-            --name "$JOB" \
-            --query name \
-            --output tsv)
-
-          if [[ -z "$EXECUTION" || "$EXECUTION" == "None" ]]; then
-            echo "Nie udało się uruchomić zadania migracyjnego."
-            exit 1
-          fi
-
-          echo "Execution: $EXECUTION"
-
-          for i in {1..60}; do
-            STATUS=$(az containerapp job execution show \
-              --resource-group "$RG" \
-              --name "$JOB" \
-              --job-execution-name "$EXECUTION" \
-              --query properties.status \
-              --output tsv)
-
-            echo "Status migracji: $STATUS"
-
-            if [[ "$STATUS" == "Succeeded" ]]; then
-              echo "Migracje zakończone sukcesem."
-              exit 0
-            fi
-
-            if [[ "$STATUS" == "Failed" || "$STATUS" == "Stopped" || "$STATUS" == "Degraded" ]]; then
-              echo "Migracje zakończyły się błędem."
-              exit 1
-            fi
-
-            sleep 10
-          done
-
-          echo "Przekroczono czas oczekiwania na migracje."
-          exit 1
-
-      - name: Deploy application
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          az containerapp update \
-            --resource-group "$RG" \
-            --name "$APP" \
-            --image "$IMAGE_REF"
-
-      - name: Health check and rollback
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          FQDN=$(az containerapp show \
-            --resource-group "$RG" \
-            --name "$APP" \
-            --query properties.configuration.ingress.fqdn \
-            --output tsv)
-
-          URL="https://${FQDN}/healthz/"
-
-          echo "Sprawdzam $URL"
-
-          for i in {1..18}; do
-            if curl --fail --silent --show-error "$URL" \
-              | grep -q '"status":"ok"'; then
-              echo "Health check zakończony sukcesem."
-              exit 0
-            fi
-
-            echo "Aplikacja jeszcze nie jest gotowa. Próba $i/18."
-            sleep 10
-          done
-
-          echo "Health check nie powiódł się. Przywracam poprzedni obraz."
-
-          if az containerapp update \
-            --resource-group "$RG" \
-            --name "$APP" \
-            --image "$PREVIOUS_IMAGE"; then
-
-            echo "Przywrócono poprzedni obraz: $PREVIOUS_IMAGE"
-          else
-            echo "UWAGA: automatyczny rollback nie powiódł się!"
-          fi
-
-          exit 1
+      - name: Wycofanie do poprzedniej wersji
+        # Obejmuje też anulowanie i przekroczenie czasu w trakcie wdrożenia.
+        if: (failure() || cancelled()) && steps.snapshot.outcome == 'success' && steps.migrate.outcome != 'skipped'
+        env:
+          PREVIOUS_APP: ${{ steps.snapshot.outputs.app }}
+          PREVIOUS_JOB: ${{ steps.snapshot.outputs.job }}
+          RELEASE: ${{ steps.release.outcome }}
+        run: bash ci/cd/deploy.sh rollback

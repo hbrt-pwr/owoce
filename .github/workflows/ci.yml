@@ -1,57 +1,246 @@
-
 name: Owocownik CI
 
+# Opis całego procesu: docs/ci-cd.md
 on:
-  push:
-    branches:
-      - main
   pull_request:
-    branches:
-      - main
+    branches: [main]
+  # CD (cd.yml) uruchamia te same kontrole na main i wdraża dopiero, gdy wszystkie przejdą.
+  workflow_call:
+  # Co tydzień, bo nowe podatności pojawiają się też bez zmian w kodzie.
+  schedule:
+    - cron: "17 5 * * 1"
+  workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+env:
+  # Skanery jako obrazy przypięte skrótem SHA-256 – podmiana tagu u dostawcy nic nie zmieni.
+  GITLEAKS: ghcr.io/gitleaks/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f
+  GRYPE: anchore/grype:v0.122.1@sha256:661583704a253c0448ed63998b5ea2cd9d5a76ee71eedc4aed439b8ce3e93a1c
+  HADOLINT: hadolint/hadolint:v2.14.0-alpine@sha256:7aba693c1442eb31c0b015c129697cb3b6cb7da589d85c7562f9deb435a6657c
+  ACTIONLINT: rhysd/actionlint:1.7.12@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667
+
 jobs:
-  test:
-    name: Static analysis, tests and Docker build
+  secrets:
+    name: Sekrety (Gitleaks)
     runs-on: ubuntu-latest
-
+    timeout-minutes: 10
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # cała historia: sekret usunięty w kolejnym commicie nadal jest ujawniony
+          persist-credentials: false
+      - name: Gitleaks – cała historia repozytorium
+        run: >-
+          docker run --rm -v "$PWD:/repo:ro"
+          -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0=/repo
+          "$GITLEAKS" git /repo --log-opts=--all --redact --verbose --no-banner
 
-      - name: Set up Python
-        uses: actions/setup-python@v7
+  lint:
+    name: Jakość kodu i konfiguracji
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
           cache: pip
-          cache-dependency-path: requirements.txt
-
-      - name: Install dependencies
-        run: |
-          python -m pip install --upgrade pip
-          pip install -r requirements.txt
-          pip install ruff bandit pip-audit
-
-      - name: Ruff - code quality
+          cache-dependency-path: requirements*.txt
+      - run: pip install -r requirements.txt -r requirements-ci.txt
+      - name: Ruff
         run: ruff check .
+      - name: Django – konfiguracja produkcyjna
+        run: |
+          DJANGO_SECRET_KEY="$(openssl rand -base64 60 | tr -d '\n')"
+          export DJANGO_SECRET_KEY
+          DJANGO_DEBUG=0 python manage.py check --deploy --fail-level WARNING
+      - name: Django – czy nie brakuje migracji
+        run: python manage.py makemigrations --check --dry-run
+      - name: Hadolint – Dockerfile
+        run: docker run --rm -i "$HADOLINT" hadolint --ignore DL3025 - < Dockerfile
+      - name: Actionlint – workflowy
+        run: docker run --rm -v "$PWD:/repo:ro" -w /repo "$ACTIONLINT" -color
 
-      - name: Bandit - security analysis
+  sast:
+    name: SAST (Bandit, Zizmor)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements-ci.txt
+      - name: Bandit – kod Pythona
         run: bandit -r config fruits -x fruits/tests.py,fruits/migrations
+      - name: Zizmor – bezpieczeństwo workflowów
+        run: zizmor --offline .github
 
-      - name: pip-audit - dependency vulnerabilities
-        run: pip-audit -r requirements.txt
-
-      - name: Django configuration check
+  codeql:
+    name: SAST (CodeQL)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      security-events: write # wyniki w zakładce Security → Code scanning
+    strategy:
+      fail-fast: false
+      matrix:
+        language: [python, javascript-typescript, actions]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: none
+          queries: security-extended
+      - uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          category: /language:${{ matrix.language }}
+          output: ${{ runner.temp }}/sarif
+      - name: Bramka – brak podatności o wysokiej wadze
         env:
-          DJANGO_DEBUG: "1"
-        run: python manage.py check
+          SARIF: ${{ runner.temp }}/sarif
+        run: python3 ci/sarif_gate.py "$SARIF"
 
-      - name: Run Django tests
+  sca:
+    name: Zależności (pip-audit)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements-ci.txt
+      - run: pip-audit -r requirements.txt
+
+  dependency-review:
+    name: Nowe zależności w PR
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
+        with:
+          fail-on-severity: high
+
+  test:
+    name: Testy Django (PostgreSQL)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      db:
+        image: postgres:16-alpine # ta sama główna wersja co w Azure
         env:
-          DJANGO_DEBUG: "1"
-        run: python manage.py test
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports: ["5432:5432"]
+        options: --health-cmd "pg_isready -U postgres" --health-interval 2s --health-retries 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements*.txt
+      - run: pip install -r requirements.txt -r requirements-ci.txt
+      - name: Testy z pomiarem pokrycia
+        env:
+          DATABASE_URL: postgres://postgres@localhost:5432/postgres
+        run: |
+          coverage run manage.py test
+          coverage report
+          coverage report --format=markdown >> "$GITHUB_STEP_SUMMARY"
+      - name: Testy skryptów CI/CD
+        run: |
+          bash -n ci/dast/run.sh
+          bash ci/cd/test_deploy.sh
 
-      - name: Build Docker image
-        run: docker build -t owoce:${GITHUB_SHA} .
+  image:
+    name: Obraz Docker (budowa, Grype)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      VERSION: ${{ github.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Budowa obrazu
+        run: docker build --pull --platform linux/amd64 --build-arg APP_VERSION="$VERSION" -t owoce:ci .
+      - name: Gitleaks – sekrety w obrazie
+        run: |
+          id="$(docker create owoce:ci)"
+          docker cp "$id":/app "$RUNNER_TEMP/app"
+          docker rm "$id" > /dev/null
+          docker run --rm -v "$RUNNER_TEMP/app:/app:ro" "$GITLEAKS" dir /app --redact --verbose --no-banner
+      - name: Grype – podatności w systemie i bibliotekach obrazu
+        # --only-fixed: blokują tylko podatności, na które jest już poprawka.
+        run: docker run --rm -v /var/run/docker.sock:/var/run/docker.sock "$GRYPE" docker:owoce:ci --only-fixed --fail-on high
+      - name: Zapis obrazu
+        run: docker save owoce:ci | gzip > owoce.tar.gz
+      # Ten sam plik skanuje DAST i wdraża CD – na produkcję trafia dokładnie to, co zostało sprawdzone.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: obraz
+          path: owoce.tar.gz
+          retention-days: 3
+          compression-level: 0
+
+  dast:
+    name: DAST (OWASP ZAP)
+    needs: image
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: obraz
+      - run: docker load -i owoce.tar.gz
+      - name: Skan aktywny na jednorazowym środowisku
+        run: bash ci/dast/run.sh owoce:ci dast-wyniki
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: raport-dast
+          path: dast-wyniki
+          retention-days: 30
+
+  ok:
+    # Jedyna kontrola wymagana przez regułę gałęzi main – obejmuje wszystkie pozostałe.
+    name: CI OK
+    if: always()
+    needs: [secrets, lint, sast, codeql, sca, dependency-review, test, image, dast]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Czy wszystkie kontrole przeszły
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        # Pominięta może być tylko kontrola nowych zależności (działa wyłącznie w PR).
+        run: |
+          jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<< "$NEEDS"
+          jq -e 'to_entries | all(.value.result == "success" or (.key == "dependency-review" and .value.result == "skipped"))' <<< "$NEEDS"

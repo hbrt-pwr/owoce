@@ -1,0 +1,5 @@
+# Pliki uruchamiane w Linuksie (runner GitHuba, kontener) muszą mieć końce linii LF także po checkoucie na Windows.
+*.sh text eol=lf
+Dockerfile text eol=lf
+ci/** text eol=lf
+.github/** text eol=lf

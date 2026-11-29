@@ -24,7 +24,7 @@ SECRET_KEY = os.environ.get("DJANGO_SECRET_KEY", "")
 if not SECRET_KEY:
     if not DEBUG:
         raise ImproperlyConfigured("Ustaw DJANGO_SECRET_KEY (produkcja nie może używać klucza deweloperskiego).")
-    SECRET_KEY = "django-insecure-local-dev-only-change-me-7f3k2l9q" # nosec B105
+    SECRET_KEY = "django-insecure-local-dev-only-change-me-7f3k2l9q"  # nosec B105
 
 # Domena publiczna, np. owoce.example.pl (lista po przecinku).
 ALLOWED_HOSTS = env_list("DJANGO_ALLOWED_HOSTS", "localhost,127.0.0.1,[::1]")
@@ -47,6 +47,8 @@ MIDDLEWARE = [
     "django.middleware.security.SecurityMiddleware",
     # Limit żądań na IP – przed sesją i bazą danych, żeby zalew żądań był odrzucany tanio (fruits/ratelimit.py).
     "fruits.ratelimit.RateLimitMiddleware",
+    # PostgreSQL nie przyjmuje bajtu NUL – bez tego ?q=%00 kończyło się błędem 500 (wykryte przez DAST).
+    "fruits.nul_bytes.RejectNulBytesMiddleware",
     "django.contrib.sessions.middleware.SessionMiddleware",
     "django.middleware.common.CommonMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
@@ -157,6 +159,9 @@ STATIC_ROOT = BASE_DIR / "staticfiles"  # wynik collectstatic (budowany w obrazi
 MEDIA_URL = "media/"
 MEDIA_ROOT = BASE_DIR / "media"
 
+# WhiteNoise domyślnie dodaje do plików statycznych Access-Control-Allow-Origin: * (dla CDN) – nie używamy go.
+WHITENOISE_ALLOW_ALL_ORIGINS = False
+
 STORAGES = {
     "default": {"BACKEND": "django.core.files.storage.FileSystemStorage"},
     "staticfiles": {
@@ -198,6 +203,10 @@ if not DEBUG:
     # HSTS: przeglądarka przez rok sama zamienia http:// na https:// (w Azure też ustawione zmienną środowiskową).
     SECURE_HSTS_SECONDS = int(os.environ.get("DJANGO_HSTS_SECONDS", str(60 * 60 * 24 * 365)))
     SECURE_CONTENT_TYPE_NOSNIFF = True
+    # CI uruchamia `check --deploy` i traktuje ostrzeżenia jak błędy. Te trzy pomijamy świadomie: W005 i W021 to HSTS
+    # dla subdomen i preload (wymuszałyby HTTPS na każdej przyszłej subdomenie), a W008 to przekierowanie
+    # HTTP -> HTTPS, które robi load balancer.
+    SILENCED_SYSTEM_CHECKS = ["security.W005", "security.W008", "security.W021"]
 
 # Logi na standardowe wyjście – zbiera je platforma (Azure Monitor / Log Analytics), a nie plik na instancji.
 LOGGING = {
