@@ -5,15 +5,16 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{% block title %}Ranking owoców{% endblock %} – Owocownik</title>
   <link rel="stylesheet" href="{% static 'style.css' %}">
+  <script src="{% static 'fruit-menu.js' %}" defer></script>
 </head>
 <body>
 <header class="topbar">
   <div class="wrap topbar-inner">
     <a class="logo" href="{% url 'home' %}">🍎 Owocownik</a>
     <nav class="nav">
-      <select onchange="if (this.value) location.href = this.value" aria-label="Wybierz owoc">
+      <select id="fruit-menu" aria-label="Wybierz owoc">
         <option value="">Wybierz owoc…</option>
-        {% for f in nav_fruits %}<option value="{% url 'fruit_detail' f.slug %}">{{ f.name }}</option>{% endfor %}
+        {% for f in nav_fruits %}<option value="{{ f.slug }}">{{ f.name }}</option>{% endfor %}
       </select>
       <a href="{% url 'how_we_rate' %}">Jak oceniamy</a>
       {% if user.is_authenticated %}

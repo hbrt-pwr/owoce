@@ -55,6 +55,13 @@ class FruitSiteTests(TestCase):
         self.assertNotIn("FruitRankings", html)
         self.assertNotIn("wersja lokalna", html)
 
+    def test_fruit_menu_uses_slugs_and_external_script(self):
+        html = self.client.get(reverse("home")).content.decode()
+        self.assertIn('<option value="jablko">', html)
+        self.assertIn("fruit-menu.js", html)
+        self.assertNotIn("onchange", html)
+        # static/fruit-menu.js skleja adres ze stałej ścieżki "/owoc/" i sluga.
+        self.assertEqual(reverse("fruit_detail", args=["jablko"]), "/owoc/jablko/")
 
     def test_anonymous_cannot_rate_or_comment(self):
         r = self.client.post(reverse("rate", args=["jablko"]), SCORES)

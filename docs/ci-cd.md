@@ -70,7 +70,7 @@ flowchart TB
 | **Sekrety** | GitHub push protection | commity w chwili pusha | rozpoznany token / klucz |
 | | Gitleaks | cała historia gita i zawartość obrazu | każde znalezisko |
 | **SAST** | Bandit | kod Pythona | każde znalezisko |
-| | CodeQL | Python, JavaScript i workflowy (przepływ danych) | waga ≥ 7.0 (`ci/sarif_gate.py`) |
+| | CodeQL | Python, JavaScript i workflowy (przepływ danych), także w PR cały kod, nie tylko zmienione linie | waga ≥ 7.0 (`ci/sarif_gate.py`) |
 | | Zizmor, Actionlint | workflowy GitHub Actions | każde znalezisko |
 | **SCA** | pip-audit | biblioteki Pythona | każda znana podatność |
 | | Dependency Review | zależności dodane w PR | wysoka waga |
