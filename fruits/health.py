@@ -8,6 +8,7 @@ Middleware stoi na początku listy, bo sonda trafia na prywatny adres IP instanc
 w ALLOWED_HOSTS (tam jest tylko domena publiczna) – zwykły widok odrzuciłby ją z błędem 400.
 """
 import logging
+import os
 
 from django.db import connection
 from django.http import JsonResponse
@@ -15,6 +16,9 @@ from django.http import JsonResponse
 log = logging.getLogger(__name__)
 
 PATH = "/healthz/"
+# Commit, z którego zbudowano obraz (build-arg w Dockerfile). Po wdrożeniu CD sprawdza tę wartość, bo sam status „ok”
+# mogłaby zwrócić jeszcze stara wersja aplikacji.
+VERSION = os.environ.get("APP_VERSION", "dev")
 
 
 class HealthCheckMiddleware:
@@ -31,4 +35,4 @@ class HealthCheckMiddleware:
         except Exception:
             log.exception("Health check: brak połączenia z bazą")
             return JsonResponse({"status": "error", "db": False}, status=503)
-        return JsonResponse({"status": "ok", "db": True})
+        return JsonResponse({"status": "ok", "db": True, "version": VERSION})

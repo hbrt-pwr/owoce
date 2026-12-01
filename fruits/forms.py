@@ -43,7 +43,7 @@ class LoginForm(AuthenticationForm):
             if user is not None and password and user.check_password(password):
                 self.unconfirmed = True
                 raise forms.ValidationError("Konto nie jest jeszcze potwierdzone.", code="unconfirmed") from None
-            raise 
+            raise
 
 
 class ResendConfirmationForm(forms.Form):

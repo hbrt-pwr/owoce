@@ -473,7 +473,22 @@ class CloudReadinessTests(TestCase):
         # sonda load balancera przychodzi na prywatny IP instancji, spoza ALLOWED_HOSTS
         r = self.client.get("/healthz/", HTTP_HOST="10.0.1.4")
         self.assertEqual(r.status_code, 200)
-        self.assertEqual(r.json(), {"status": "ok", "db": True})
+        self.assertEqual(r.json(), {"status": "ok", "db": True, "version": "dev"})
+
+    def test_health_check_reports_database_failure(self):
+        from unittest import mock
+
+        with mock.patch("fruits.health.connection.cursor", side_effect=RuntimeError("baza padła")):
+            with self.assertLogs("fruits.health", "ERROR"):
+                r = self.client.get("/healthz/")
+        self.assertEqual(r.status_code, 503)
+        self.assertEqual(r.json(), {"status": "error", "db": False})
+
+    def test_nul_byte_is_bad_request(self):
+        # PostgreSQL odrzuca bajt NUL wyjątkiem – ma być 400, a nie 500
+        for url in ("/?q=%00", "/?kategoria=a%00b", "/uzytkownik/a%00b/"):
+            self.assertEqual(self.client.get(url).status_code, 400, url)
+        self.assertEqual(self.client.get("/?q=jab").status_code, 200)
 
     def test_other_pages_still_check_host(self):
         self.assertEqual(self.client.get("/", HTTP_HOST="zly-host.example").status_code, 400)

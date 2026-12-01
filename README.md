@@ -38,12 +38,17 @@ Lokalnie nic się nie zmienia. W chmurze aplikacja działa z obrazu `Dockerfile`
 
 Wdrożenie w Azure (Container Apps + PostgreSQL Flexible Server), skrypty w `deploy/azure/`: [docs/wdrozenie-azure.md](docs/wdrozenie-azure.md).
 
+## CI/CD
+Każda zmiana przechodzi przez Pull Request, testy, SAST, DAST, skan sekretów i zależności, a po merge'u wdraża się sama: [docs/ci-cd.md](docs/ci-cd.md).
+
 ## Struktura
 - `config/` – ustawienia (zmienne środowiskowe dla chmury) i główne URL-e
 - `fruits/health.py` – sonda `/healthz/` dla load balancera
 - `fruits/ratelimit.py` – limit żądań na IP / formularz, `fruits/validators.py` – polityka haseł
 - `fruits/management/commands/init_db.py` – migracje + tabela cache + przykładowe zdjęcia przy wdrożeniu
 - `deploy/azure/` – skrypty wdrożenia w Azure
+- `.github/workflows/`, `ci/` – CI/CD (kontrole, DAST, wdrożenie)
+- `fruits/nul_bytes.py` – odrzucanie bajtu NUL w adresie (400 zamiast błędu bazy)
 - `fruits/models.py` – Category, Fruit, Rating, Comment + logika wyniku i werdyktów
 - `fruits/views.py` – ranking, szczegóły owocu, ocenianie, komentarze, rejestracja, profil
 - `fruits/migrations/0002_seed_fruits.py` – początkowa lista owoców

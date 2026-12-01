@@ -20,6 +20,11 @@ RUN DJANGO_SECRET_KEY=build-only python manage.py collectstatic --noinput
 RUN useradd --create-home --uid 10001 app && chown -R app /app
 USER app
 
+# Commit, z którego powstał obraz – pokazuje go /healthz/ i sprawdza CD. Na końcu, żeby nie unieważniać cache warstw.
+ARG APP_VERSION=dev
+ENV APP_VERSION=${APP_VERSION}
+LABEL org.opencontainers.image.revision=${APP_VERSION}
+
 EXPOSE 8000
 
 # HTTP w sieci prywatnej – TLS kończy się na load balancerze.

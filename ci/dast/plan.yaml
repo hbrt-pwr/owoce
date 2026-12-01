@@ -1,0 +1,48 @@
+# Plan skanu OWASP ZAP (Automation Framework): pająk → skan pasywny → skan AKTYWNY (SQLi, XSS, path traversal…).
+# Skanuje się wyłącznie jednorazowe środowisko z compose.yml.
+env:
+  contexts:
+    - name: owocownik
+      urls: ["http://web:8000/"]
+      includePaths: ["http://web:8000/.*"]
+      excludePaths:
+        # te adresy zakończyłyby sesję skanera
+        - "http://web:8000/konto/logout/.*"
+        - "http://web:8000/konto/password_change/.*"
+  parameters:
+    failOnError: true
+    failOnWarning: false
+    progressToStdout: true
+
+jobs:
+  - type: replacer
+    parameters: { deleteAllRules: true }
+    rules:
+      # Tak jak za prawdziwym load balancerem: aplikacja ma widzieć HTTPS.
+      - { description: proto, matchType: req_header, matchString: X-Forwarded-Proto, replacementString: https }
+      # Django po HTTPS sprawdza Origin – bez tego każdy POST kończyłby się 403 i skan nic by nie sprawdził.
+      - { description: origin, matchType: req_header, matchString: Origin, replacementString: "https://web:8000" }
+      - { description: cookie, matchType: req_header, matchString: Cookie, replacementString: "@COOKIE@" }
+
+  - type: passiveScan-config
+    parameters: { scanOnlyInScope: true, maxAlertsPerRule: 10 }
+
+  - type: spider
+    parameters: { context: owocownik, maxDuration: 3, postForm: true, processForm: true }
+    tests:
+      - { name: pajak znalazl strony, type: stats, statistic: automation.spider.urls.added, operator: ">=", value: 15, onFail: error }
+
+  - type: passiveScan-wait
+    parameters: { maxDuration: 3 }
+
+  - type: activeScan
+    parameters: { context: owocownik, maxScanDurationInMins: 15, threadPerHost: 4 }
+    policyDefinition: { defaultStrength: low, defaultThreshold: medium }
+
+  - type: passiveScan-wait
+    parameters: { maxDuration: 3 }
+
+  - type: report
+    parameters: { template: traditional-html, reportDir: /zap/wrk/out, reportFile: zap.html, reportTitle: "Owocownik – DAST" }
+  - type: report
+    parameters: { template: traditional-json, reportDir: /zap/wrk/out, reportFile: zap.json }

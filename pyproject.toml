@@ -6,3 +6,13 @@ extend-exclude = ["migrations"]
 [tool.ruff.lint]
 select = ["E", "F", "I", "B"]
 ignore = ["B008"]
+
+[tool.coverage.run]
+branch = true
+source = ["config", "fruits"]
+omit = ["*/migrations/*", "fruits/tests.py", "config/asgi.py", "config/wsgi.py", "*/.venv/*"]
+
+[tool.coverage.report]
+fail_under = 80
+show_missing = true
+skip_covered = true
