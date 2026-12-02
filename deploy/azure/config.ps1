@@ -15,6 +15,16 @@ $CaEnv   = "cae-owoce"                # środowisko Container Apps (wspólny loa
 $App     = "owoce"                    # Container App – aplikacja Django
 $Job     = "owoce-init"               # Container Apps Job – migracje przy wdrożeniu
 
+# Środowisko deweloperskie (7-dev.ps1): to samo środowisko Container Apps, ACR, Storage i serwer PostgreSQL,
+# ale osobna aplikacja, zadanie migracji, baza, kontener zdjęć, sekrety i tożsamość GitHub Actions.
+$DevApp      = "owoce-dev"
+$DevJob      = "owoce-dev-init"
+$DevDb       = "owoce_dev"
+$DevMedia    = "media-dev"
+$DevDomain   = "dev.owocownik.pl"
+$DevIdentity = "id-owoce-github-dev"
+$DevMaxReplicas = 1                   # minimum 0 – bez ruchu aplikacja dev śpi i prawie nic nie kosztuje
+
 $Image   = "$Acr.azurecr.io/owoce"
 
 # Skalowanie: zawsze co najmniej 1 instancja, maks. 4; nowa instancja co 30 równoczesnych żądań.

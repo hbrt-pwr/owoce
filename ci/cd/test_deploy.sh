@@ -8,6 +8,7 @@ trap 'rm -rf "$WORK"' EXIT
 mkdir "$WORK/bin"
 export GITHUB_OUTPUT="$WORK/output" GITHUB_STEP_SUMMARY="$WORK/summary" CALLS="$WORK/calls" POLL_SECONDS=0 VERSION=nowy
 export PATH="$WORK/bin:$PATH" STATE="$WORK"
+export APP_NAME=owoce JOB_NAME=owoce-init APP_DOMAIN=owocownik.pl
 
 cat > "$WORK/bin/az" <<'AZ'
 #!/usr/bin/env bash
@@ -27,7 +28,7 @@ cat > "$WORK/bin/curl" <<'CURL'
 #!/usr/bin/env bash
 case "$*" in
   *healthz*) [ "${HEALTH:-ok}" != down ] || exit 22; echo "{\"status\": \"ok\", \"db\": true, \"version\": \"${LIVE:-nowy}\"}" ;;
-  *"-D -"*) printf 'HTTP/2 200\r\nstrict-transport-security: max-age=31536000\r\nx-content-type-options: nosniff\r\nx-frame-options: %s\r\n' "${FRAME:-DENY}" ;;
+  *"-D -"*) echo "$*" >> "$CALLS"; printf 'HTTP/2 200\r\nstrict-transport-security: max-age=31536000\r\nx-content-type-options: nosniff\r\nx-frame-options: %s\r\n' "${FRAME:-DENY}" ;;
   *http://*) printf 301 ;;
   *) printf '%s' "${PAGE:-200}" ;;
 esac
@@ -88,4 +89,16 @@ RELEASE=skipped t "po nieudanej migracji nie rusza aplikacji" 0 "!containerapp u
 RELEASE=failure APP_UPDATE=1 t "nieudany rollback jest zgłaszany" 1 "ROLLBACK NIE POWIÓDŁ SIĘ" rollback
 RELEASE=failure HEALTH=down t "niezdrowa poprzednia wersja jest zgłaszana" 1 "ROLLBACK NIE POWIÓDŁ SIĘ" rollback
 RELEASE=failure JOB_UPDATE=1 t "błąd zadania nie blokuje rollbacku aplikacji" 1 "containerapp update -g rg-owoce -n owoce --image acr/owoce:stary" rollback
+# Środowisko deweloperskie: te same kroki, inne zasoby – nic nie może dotknąć produkcji.
+APP_NAME="" t "bez nazwy aplikacji nic nie robi" 1 "Brak APP_NAME" snapshot
+JOB_NAME="" t "bez nazwy zadania nic nie robi" 1 "Brak JOB_NAME" migrate
+APP_DOMAIN="" t "bez adresu nic nie robi" 1 "Brak APP_DOMAIN" verify nowy
+export APP_NAME=owoce-dev JOB_NAME=owoce-dev-init APP_DOMAIN=dev.owocownik.pl
+t "dev: migracje w zadaniu dev" 0 "job update -g rg-owoce -n owoce-dev-init --image" migrate
+t "dev: migracje nie ruszają zadania produkcji" 0 "!-n owoce-init " migrate
+t "dev: nowa wersja trafia do aplikacji dev" 0 "containerapp update -g rg-owoce -n owoce-dev --image acr/owoce:nowy" release
+t "dev: sprawdzany jest adres dev" 0 "https://dev.owocownik.pl/" verify nowy
+t "dev: produkcja nie jest sprawdzana" 0 "!https://owocownik.pl/" verify nowy
+RELEASE=failure t "dev: rollback przywraca aplikację dev" 0 "containerapp update -g rg-owoce -n owoce-dev --image acr/owoce:stary" rollback
+RELEASE=failure t "dev: rollback nie rusza produkcji" 0 "!-n owoce " rollback
 echo "Testy skryptu wdrożenia: $passed OK"

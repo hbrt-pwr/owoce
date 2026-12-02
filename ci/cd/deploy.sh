@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
 # Kroki wdrożenia wywoływane przez .github/workflows/cd.yml. Testy: ci/cd/test_deploy.sh
+# To samo dla obu środowisk – które to jest, mówią zmienne APP_NAME, JOB_NAME i APP_DOMAIN (ustawia cd.yml).
 set -euo pipefail
 
 RG="rg-owoce"
 ACR="acrowocefr7k2"
-APP="owoce"
-JOB="owoce-init"
-DOMAIN="owocownik.pl"
+# Bez wartości domyślnych: pomyłka w konfiguracji nie może po cichu trafić w produkcję.
+APP="${APP_NAME:?Brak APP_NAME (aplikacja Container Apps)}"
+JOB="${JOB_NAME:?Brak JOB_NAME (zadanie migracji)}"
+DOMAIN="${APP_DOMAIN:?Brak APP_DOMAIN (publiczny adres)}"
 POLL="${POLL_SECONDS:-10}"
 
 output() { echo "$1=$2" >> "$GITHUB_OUTPUT"; }
@@ -124,7 +126,7 @@ wait_for() { # <obraz> [<wersja>] – trzy udane próby z rzędu, bo przez chwil
 }
 
 smoke() {
-  # Krótki, nieinwazyjny test produkcji. Pełny skan DAST działa tylko na jednorazowym środowisku w CI.
+  # Krótki, nieinwazyjny test strony. Pełny skan DAST działa tylko na jednorazowym środowisku w CI.
   local path code headers
   for path in / /jak-oceniamy/ /konto/login/ /rejestracja/; do
     code="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 20 "https://$DOMAIN$path" || true)"
@@ -142,7 +144,7 @@ smoke() {
 verify() {
   required "obraz" "${IMAGE_REF:-}"
   wait_for "$IMAGE_REF" "$1" || fail "Nowa wersja nie działa poprawnie."
-  smoke || fail "Test produkcji po wdrożeniu nie przeszedł."
+  smoke || fail "Test strony $DOMAIN po wdrożeniu nie przeszedł."
   summary "✅ Wdrożono $1 – https://$DOMAIN"
 }
 

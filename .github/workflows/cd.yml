@@ -1,6 +1,7 @@
 name: Owocownik CD
 
 # Opis całego procesu: docs/ci-cd.md
+# Merge do main → CI → wdrożenie na dev.owocownik.pl → zgoda właściciela → ten sam obraz na owocownik.pl.
 on:
   push:
     branches: [main]
@@ -16,25 +17,32 @@ jobs:
       contents: read
       security-events: write
 
-  deploy:
-    name: Wdrożenie do Azure
+  deploy-dev:
+    name: Wdrożenie na dev
     needs: ci
-    # Bez skonfigurowanego OIDC (deploy/azure/6-cicd.ps1) wdrożenie jest pomijane.
-    if: vars.AZURE_CLIENT_ID != '' && vars.AZURE_TENANT_ID != '' && vars.AZURE_SUBSCRIPTION_ID != ''
+    # Bez skonfigurowanego OIDC (deploy/azure/7-dev.ps1 i 6-cicd.ps1) wdrożenie jest pomijane – produkcja też.
+    if: vars.AZURE_DEV_CLIENT_ID != '' && vars.AZURE_TENANT_ID != '' && vars.AZURE_SUBSCRIPTION_ID != ''
     runs-on: ubuntu-latest
     timeout-minutes: 60
-    # Azure ufa tylko tokenom z tego środowiska, a środowisko wpuszcza tylko gałąź main.
+    # Azure ufa tożsamości dev tylko w tym środowisku, a środowisko wpuszcza tylko gałąź main.
     environment:
-      name: production
-      url: https://owocownik.pl
+      name: development
+      url: https://dev.owocownik.pl
     permissions:
       contents: read
       id-token: write # token OIDC zamiast hasła do Azure
     concurrency:
-      group: owoce-production
+      group: owoce-development
       cancel-in-progress: false # przerwane w połowie wdrożenie byłoby gorsze niż spóźnione
+    outputs:
+      # Produkcja dostaje dokładnie ten obraz (po skrócie), który właśnie przeszedł wdrożenie na dev.
+      deployed: ${{ steps.latest.outputs.deploy }}
+      image: ${{ steps.push.outputs.image }}
     env:
       VERSION: ${{ github.sha }}
+      APP_NAME: owoce-dev
+      JOB_NAME: owoce-dev-init
+      APP_DOMAIN: dev.owocownik.pl
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -50,11 +58,11 @@ jobs:
         with:
           name: obraz
 
-      - name: Logowanie do Azure (OIDC)
+      - name: Logowanie do Azure (OIDC, tożsamość dev)
         if: steps.latest.outputs.deploy == 'true'
         uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
         with:
-          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          client-id: ${{ vars.AZURE_DEV_CLIENT_ID }}
           tenant-id: ${{ vars.AZURE_TENANT_ID }}
           subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
 
@@ -68,25 +76,95 @@ jobs:
         id: push
         run: bash ci/cd/deploy.sh push owoce.tar.gz
 
-      - name: Migracje bazy (zadanie owoce-init)
+      - name: Migracje bazy dev (zadanie owoce-dev-init)
         if: steps.latest.outputs.deploy == 'true'
         id: migrate
         env:
           IMAGE_REF: ${{ steps.push.outputs.image }}
         run: bash ci/cd/deploy.sh migrate
 
-      - name: Nowa wersja aplikacji
+      - name: Nowa wersja aplikacji dev
         if: steps.latest.outputs.deploy == 'true'
         id: release
         env:
           IMAGE_REF: ${{ steps.push.outputs.image }}
         run: bash ci/cd/deploy.sh release
 
-      - name: Sprawdzenie nowej wersji
+      - name: Sprawdzenie nowej wersji na dev
         if: steps.latest.outputs.deploy == 'true'
         id: verify
         env:
           IMAGE_REF: ${{ steps.push.outputs.image }}
+        run: bash ci/cd/deploy.sh verify "$VERSION"
+
+      - name: Wycofanie dev do poprzedniej wersji
+        # Obejmuje też anulowanie i przekroczenie czasu w trakcie wdrożenia.
+        if: (failure() || cancelled()) && steps.snapshot.outcome == 'success' && steps.migrate.outcome != 'skipped'
+        env:
+          PREVIOUS_APP: ${{ steps.snapshot.outputs.app }}
+          PREVIOUS_JOB: ${{ steps.snapshot.outputs.job }}
+          RELEASE: ${{ steps.release.outcome }}
+        run: bash ci/cd/deploy.sh rollback
+
+  deploy-prod:
+    name: Wdrożenie na produkcję
+    needs: deploy-dev
+    # Tylko gdy dev się udało i nie pominęło wdrożenia (nowszy commit). Nieudane dev = produkcja nietknięta.
+    if: needs.deploy-dev.outputs.deployed == 'true' && vars.AZURE_CLIENT_ID != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    # Środowisko production wymaga zgody właściciela repozytorium (deploy/azure/6-cicd.ps1) – job czeka na „Approve”.
+    environment:
+      name: production
+      url: https://owocownik.pl
+    permissions:
+      contents: read
+      id-token: write # token OIDC zamiast hasła do Azure
+    concurrency:
+      group: owoce-production
+      cancel-in-progress: false # przerwane w połowie wdrożenie byłoby gorsze niż spóźnione
+    env:
+      VERSION: ${{ github.sha }}
+      APP_NAME: owoce
+      JOB_NAME: owoce-init
+      APP_DOMAIN: owocownik.pl
+      IMAGE_REF: ${{ needs.deploy-dev.outputs.image }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Czy to nadal najnowszy commit na main
+        # Zgoda mogła przyjść po czasie – nowszy commit przejdzie przez dev i własną zgodę.
+        id: latest
+        run: bash ci/cd/deploy.sh latest
+
+      - name: Logowanie do Azure (OIDC, tożsamość produkcji)
+        if: steps.latest.outputs.deploy == 'true'
+        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Zapamiętanie obecnej wersji
+        if: steps.latest.outputs.deploy == 'true'
+        id: snapshot
+        run: bash ci/cd/deploy.sh snapshot
+
+      - name: Migracje bazy produkcji (zadanie owoce-init)
+        if: steps.latest.outputs.deploy == 'true'
+        id: migrate
+        run: bash ci/cd/deploy.sh migrate
+
+      - name: Nowa wersja aplikacji
+        if: steps.latest.outputs.deploy == 'true'
+        id: release
+        run: bash ci/cd/deploy.sh release
+
+      - name: Sprawdzenie nowej wersji
+        if: steps.latest.outputs.deploy == 'true'
+        id: verify
         run: bash ci/cd/deploy.sh verify "$VERSION"
 
       - name: Wycofanie do poprzedniej wersji
