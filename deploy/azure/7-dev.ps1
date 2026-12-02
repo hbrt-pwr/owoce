@@ -78,7 +78,8 @@ Write-Host "== Sekrety dev: nowy DJANGO_SECRET_KEY, adres bazy $DevDb (nic nie j
 # Konto bazy to to samo konto administratora co na produkcji (krok 2) – inna baza na tym samym serwerze.
 # Hasło składa się tylko z liter i cyfr, więc bezpiecznie przechodzi przez az.cmd.
 $ProdUrl = Get-AzValue containerapp secret show -g $Rg -n $App --secret-name database-url --query value
-$DevUrl = $ProdUrl -replace "/$PgDb\?", "/$DevDb?"
+# ${...}, bo w PowerShellu „?” może być częścią nazwy zmiennej ("$DevDb?" to pusta zmienna DevDb?).
+$DevUrl = $ProdUrl -replace "/${PgDb}\?", "/${DevDb}?"
 if ($DevUrl -eq $ProdUrl -or $DevUrl -notmatch "/$DevDb\?") { throw "Nieoczekiwany format adresu bazy produkcji – nie ustawiam sekretów dev." }
 $SecretKey = New-RandomString 64
 $Secrets = @("django-secret-key=$SecretKey", "database-url=$DevUrl")
