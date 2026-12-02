@@ -8,13 +8,22 @@
 #   powershell -ExecutionPolicy Bypass -File .\deploy\azure\4-domena.ps1 -Domain owoce.twojadomena.pl
 # Rodzaj domeny jest rozpoznawany po liczbie członów (twojadomena.pl = główna). Dla domen typu firma.com.pl
 # dopisz -Apex (to też domena główna), a -Subdomain wymusza tryb subdomeny.
+# Inna aplikacja niż produkcyjna (np. środowisko dev z kroku 7):
+#   powershell -ExecutionPolicy Bypass -File .\deploy\azure\4-domena.ps1 -Domain dev.owocownik.pl -AppName owoce-dev
 param(
     [Parameter(Mandatory = $true)][string]$Domain,
     [switch]$Www,
     [switch]$Apex,
-    [switch]$Subdomain
+    [switch]$Subdomain,
+    [string]$AppName
 )
 . "$PSScriptRoot\config.ps1"
+if ($AppName) { $App = $AppName }
+# Pomyłka byłaby groźna: skrypt nadpisuje DJANGO_ALLOWED_HOSTS aplikacji, więc produkcja przestałaby
+# przyjmować owocownik.pl.
+if ($Domain.Trim().ToLower() -eq $DevDomain -and $App -ne $DevApp) {
+    throw "$DevDomain należy do aplikacji $DevApp – uruchom z -AppName $DevApp."
+}
 
 $Domain = ($Domain.Trim().ToLower() -replace '^https?://', '').TrimEnd('/').TrimEnd('.')
 $Labels = $Domain.Split('.')
@@ -40,7 +49,7 @@ if ($IsApex) {
 }
 
 Write-Host ""
-Write-Host ("Tryb: " + $(if ($IsApex) { "domena główna" } else { "subdomena" }) + " – $Domain")
+Write-Host ("Tryb: " + $(if ($IsApex) { "domena główna" } else { "subdomena" }) + " – $Domain → aplikacja $App")
 Write-Host ""
 Write-Host "Dodaj w panelu DNS rejestratora (np. home.pl → domena → strefa DNS) rekordy:"
 Write-Host ""
@@ -107,7 +116,7 @@ foreach ($h in $Hosts) {
         --validation-method $h.Validation -o none
 }
 
-Write-Host "== Django akceptuje nowe adresy"
+Write-Host "== Django w aplikacji $App akceptuje nowe adresy"
 $AllHosts = @($Hosts | ForEach-Object { $_.Name }) + $Fqdn
 Invoke-AzRetry containerapp update -g $Rg -n $App `
     --set-env-vars "DJANGO_ALLOWED_HOSTS=$($AllHosts -join ',')" `
