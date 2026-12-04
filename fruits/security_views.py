@@ -50,7 +50,7 @@ def account_security(request):
 
 class AuditedPasswordResetView(auth_views.PasswordResetView):
     def form_valid(self, form):
-        audit.log_event(Kind.PASSWORD_RESET_REQUEST, self.request, email=form.cleaned_data.get("email", "")[:254])
+        audit.log_event(Kind.PW_RESET_REQUEST, self.request, email=form.cleaned_data.get("email", "")[:254])
         return super().form_valid(form)
 
 
@@ -59,7 +59,7 @@ class AuditedPasswordResetConfirmView(auth_views.PasswordResetConfirmView):
         response = super().form_valid(form)
         # nowe hasło unieważnia wszystkie stare sesje (Django) – zapisujemy to też w monitoringu sesji
         sessions.terminate_sessions(user=form.user, reason="reset hasła")
-        audit.log_event(Kind.PASSWORD_RESET_DONE, self.request, user=form.user)
+        audit.log_event(Kind.PW_RESET_DONE, self.request, user=form.user)
         return response
 
 
@@ -67,7 +67,7 @@ class AuditedPasswordChangeView(auth_views.PasswordChangeView):
     def form_valid(self, form):
         response = super().form_valid(form)  # obecna sesja zostaje (update_session_auth_hash), inne tracą ważność
         sessions.terminate_sessions(user=form.user, reason="zmiana hasła", exclude=self.request.session.session_key)
-        audit.log_event(Kind.PASSWORD_CHANGED, self.request, user=form.user)
+        audit.log_event(Kind.PW_CHANGED, self.request, user=form.user)
         return response
 
 

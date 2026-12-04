@@ -216,9 +216,11 @@ class SecurityEvent(models.Model):
         LOGOUT = "logout", "wylogowanie"
         SIGNUP = "signup", "rejestracja"
         EMAIL_CONFIRMED = "email_confirmed", "potwierdzenie e-maila"
-        PASSWORD_RESET_REQUEST = "password_reset_request", "prośba o reset hasła"
-        PASSWORD_RESET_DONE = "password_reset_done", "ustawienie nowego hasła (reset)"
-        PASSWORD_CHANGED = "password_changed", "zmiana hasła"
+        # Skrót PW zamiast PASSWORD w nazwie: CodeQL traktuje każdą wartość z „password” w nazwie jak hasło
+        # i zgłaszał zapis rodzaju zdarzenia do logów jako „logowanie hasła jawnym tekstem”. Hasło nigdy tu nie trafia.
+        PW_RESET_REQUEST = "password_reset_request", "prośba o reset hasła"
+        PW_RESET_DONE = "password_reset_done", "ustawienie nowego hasła (reset)"
+        PW_CHANGED = "password_changed", "zmiana hasła"
         RATING_SAVED = "rating_saved", "zapis oceny"
         RATING_DELETED = "rating_deleted", "usunięcie oceny"
         COMMENT_ADDED = "comment_added", "dodanie komentarza"

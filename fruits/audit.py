@@ -66,9 +66,15 @@ def log_event(kind, request=None, user=None, username="", throttle=None, **detai
             path=request.get_full_path()[:300] if request is not None else "",
             details=details,
         )
-        log.log(_level(kind), "AUDIT %s user=%s ip=%s %s %s %s", kind, username or "-", ip or "-",
-                event.method or "-", event.path or "-", details or "")
+        # jedna linia logu na zdarzenie – znaki nowej linii z danych klienta nie podrobią kolejnego wpisu (log injection)
+        line = " ".join(str(part) for part in (kind, f"user={username or '-'}", f"ip={event.ip or '-'}",
+                                               event.method or "-", event.path or "-", details or ""))
+        log.log(_level(kind), "AUDIT %s", _one_line(line))
         return event
     except Exception:
-        log.exception("Nie udało się zapisać zdarzenia %s w dzienniku", kind)
+        log.exception("Nie udało się zapisać zdarzenia %s w dzienniku", _one_line(kind))
         return None
+
+
+def _one_line(value):
+    return str(value).replace("\r", " ").replace("\n", " ")

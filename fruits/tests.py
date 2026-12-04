@@ -823,7 +823,7 @@ class AuditLogTests(SecurityTestCase):
         self.assertTrue(self.events(SecurityEvent.Kind.SIGNUP).filter(username="nowy").exists())
         self.assertTrue(self.events(SecurityEvent.Kind.EMAIL_CONFIRMED).filter(username="nowy").exists())
         self.client.post(reverse("password_reset"), {"email": "alice@example.com"})
-        self.assertEqual(self.events(SecurityEvent.Kind.PASSWORD_RESET_REQUEST).get().details["email"], "alice@example.com")
+        self.assertEqual(self.events(SecurityEvent.Kind.PW_RESET_REQUEST).get().details["email"], "alice@example.com")
 
     def test_password_reset_ends_all_sessions(self):
         from django.core import mail
@@ -837,7 +837,7 @@ class AuditLogTests(SecurityTestCase):
         r = self.client.get(link, follow=True)
         new = "Nowe-Haslo-456!"
         self.client.post(r.redirect_chain[-1][0], {"new_password1": new, "new_password2": new})
-        self.assertTrue(self.events(SecurityEvent.Kind.PASSWORD_RESET_DONE).filter(user=self.alice).exists())
+        self.assertTrue(self.events(SecurityEvent.Kind.PW_RESET_DONE).filter(user=self.alice).exists())
         self.assertNotContains(other.get(reverse("home")), "Wyloguj")
 
     def test_password_change_keeps_current_session_only(self):
@@ -849,7 +849,7 @@ class AuditLogTests(SecurityTestCase):
         new = "Nowe-Haslo-456!"
         r = self.client.post(reverse("password_change"), {"old_password": PW, "new_password1": new, "new_password2": new})
         self.assertEqual(r.status_code, 302)
-        self.assertTrue(self.events(SecurityEvent.Kind.PASSWORD_CHANGED).exists())
+        self.assertTrue(self.events(SecurityEvent.Kind.PW_CHANGED).exists())
         self.assertContains(self.client.get(reverse("home")), "Wyloguj")
         self.assertNotContains(other.get(reverse("home")), "Wyloguj")
 
@@ -1081,3 +1081,13 @@ class SecurityAdminTests(SecurityTestCase):
         data["is_active"] = "on"
         self.admin.post(url, data)
         self.assertTrue(self.events(SecurityEvent.Kind.USER_UNBLOCKED).exists())
+
+
+class AuditLogInjectionTests(SecurityTestCase):
+    def test_log_line_cannot_be_forged_with_newlines(self):
+        from . import audit
+
+        with self.assertLogs("fruits.audit", "WARNING") as logs:
+            audit.log_event(audit.Kind.LOGIN_FAILED, None, username="alice\nAUDIT login user=root")
+        self.assertEqual(len(logs.output), 1)
+        self.assertNotIn("\n", logs.records[0].getMessage())
