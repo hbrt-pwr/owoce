@@ -42,10 +42,14 @@ INSTALLED_APPS = [
 ]
 
 MIDDLEWARE = [
-    # Musi być pierwszy: odpowiada sondzie load balancera przed sprawdzaniem nagłówka Host.
+    # Nagłówki bezpieczeństwa i Cache-Control dla KAŻDEJ odpowiedzi – także 403/429 z zapory i limitów (fruits/headers.py).
+    "fruits.headers.SecurityHeadersMiddleware",
+    # Odpowiada sondzie load balancera przed sprawdzaniem nagłówka Host i przed zaporą.
     "fruits.health.HealthCheckMiddleware",
     "django.middleware.security.SecurityMiddleware",
-    # Limit żądań na IP – przed sesją i bazą danych, żeby zalew żądań był odrzucany tanio (fruits/ratelimit.py).
+    # Zapora aplikacji: blokady IP + WAF (fruits/firewall.py) – zanim żądanie dotknie sesji i bazy.
+    "fruits.firewall.FirewallMiddleware",
+    # Limity żądań na IP i automatyczne blokady (fruits/ratelimit.py). Za WhiteNoise – pliki statyczne się nie liczą.
     "fruits.ratelimit.RateLimitMiddleware",
     # PostgreSQL nie przyjmuje bajtu NUL – bez tego ?q=%00 kończyło się błędem 500 (wykryte przez DAST).
     "fruits.nul_bytes.RejectNulBytesMiddleware",
@@ -54,13 +58,15 @@ MIDDLEWARE = [
     "django.middleware.csrf.CsrfViewMiddleware",
     "django.contrib.auth.middleware.AuthenticationMiddleware",
     "django.contrib.messages.middleware.MessageMiddleware",
+    # Monitoring sesji: wygaszanie po bezczynności, wykrywanie przejętego ciasteczka (fruits/sessions.py).
+    "fruits.sessions.SessionMonitorMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
 ]
 
 if not DEBUG:
     # Pliki statyczne serwuje sama aplikacja (każda instancja ma je w obrazie) – bez współdzielonego dysku.
-    # Lokalnie robi to runserver.
-    MIDDLEWARE.insert(2, "whitenoise.middleware.WhiteNoiseMiddleware")
+    # Lokalnie robi to runserver. Stoi za zaporą (zablokowany adres nie dostaje nic), ale przed limitem żądań.
+    MIDDLEWARE.insert(MIDDLEWARE.index("fruits.ratelimit.RateLimitMiddleware"), "whitenoise.middleware.WhiteNoiseMiddleware")
 
 ROOT_URLCONF = "config.urls"
 
@@ -93,17 +99,22 @@ DATABASES = {
     )
 }
 
-# Cache: "default" w pamięci procesu (ogólny limit żądań na IP), "ratelimit" w bazie – wspólny dla wszystkich
-# instancji (limity logowania, rejestracji, resetu hasła). Tabelę tworzy `createcachetable` (robi to init_db).
-CACHES = {
-    "default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"},
-    "ratelimit": {
-        "BACKEND": "django.core.cache.backends.db.DatabaseCache",
-        "LOCATION": "ratelimit_cache",
-        "OPTIONS": {"MAX_ENTRIES": 20000},
-    },
-}
+# Cache w pamięci procesu: przepustnica dziennika zdarzeń (fruits/audit.py). Wspólne liczniki limitów żądań
+# są w bazie (model RateCounter), więc obowiązują łącznie na wszystkich instancjach za load balancerem.
+CACHES = {"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}}
 RATELIMIT_ENABLED = os.environ.get("DJANGO_RATELIMIT", "1") == "1"
+# Automatyczna blokada IP po wielokrotnym przekroczeniu limitu żądań (s).
+RATELIMIT_BAN_SECONDS = int(os.environ.get("DJANGO_RATELIMIT_BAN_SECONDS", "900"))
+
+# Zapora aplikacji (WAF): block = blokuje, detect = tylko zapisuje w dzienniku, off = wyłączona.
+WAF_MODE = os.environ.get("DJANGO_WAF", "block")
+if WAF_MODE not in ("block", "detect", "off"):
+    raise ImproperlyConfigured("DJANGO_WAF musi mieć wartość block, detect albo off.")
+WAF_BAN_THRESHOLD = int(os.environ.get("DJANGO_WAF_BAN_THRESHOLD", "20"))  # zablokowanych żądań w 10 min…
+WAF_BAN_SECONDS = int(os.environ.get("DJANGO_WAF_BAN_SECONDS", "3600"))  # …i adres jest blokowany na godzinę
+
+# Dziennik zdarzeń bezpieczeństwa: ile dni trzymamy wpisy (czyści `manage.py security_cleanup`, uruchamiane przy wdrożeniu).
+SECURITY_LOG_RETENTION_DAYS = int(os.environ.get("DJANGO_SECURITY_LOG_DAYS", "90"))
 
 # Polityka haseł: min. 10 znaków + wielka litera, mała litera, cyfra i znak specjalny.
 # Kolejność = kolejność punktów na liście wymogów przy rejestracji / resecie hasła.
@@ -120,6 +131,27 @@ AUTH_PASSWORD_VALIDATORS = [
 SESSION_ENGINE = "django.contrib.sessions.backends.db"
 SESSION_COOKIE_AGE = 60 * 60 * 24 * 14
 SESSION_COOKIE_HTTPONLY = True
+SESSION_COOKIE_SAMESITE = "Lax"
+# Monitoring sesji (fruits/sessions.py): wylogowanie po bezczynności – admin po 30 min, reszta po 3 dniach.
+SESSION_IDLE_TIMEOUT = int(os.environ.get("DJANGO_SESSION_IDLE", str(60 * 60 * 24 * 3)))
+SESSION_IDLE_TIMEOUT_STAFF = int(os.environ.get("DJANGO_SESSION_IDLE_STAFF", str(60 * 30)))
+# Sesja przypięta do przeglądarki (User-Agent z chwili logowania) – inne UA = podejrzenie kradzieży ciasteczka.
+SESSION_BIND_USER_AGENT = os.environ.get("DJANGO_SESSION_BIND_UA", "1") == "1"
+# Token CSRF czyta tylko serwer (skrypty biorą go z ukrytego pola formularza), więc JS nie musi mieć dostępu do ciasteczka.
+CSRF_COOKIE_HTTPONLY = True
+CSRF_FAILURE_VIEW = "fruits.security_views.csrf_failure"
+
+# Nagłówki bezpieczeństwa (Django + fruits/headers.py).
+X_FRAME_OPTIONS = "DENY"  # strony nie da się osadzić w ramce (clickjacking); CSP frame-ancestors robi to samo
+SECURE_CONTENT_TYPE_NOSNIFF = True
+SECURE_REFERRER_POLICY = "same-origin"  # adres naszej strony nie wycieka do innych serwisów
+SECURE_CROSS_ORIGIN_OPENER_POLICY = "same-origin"
+PERMISSIONS_POLICY = ", ".join(f"{feature}=()" for feature in (
+    "accelerometer", "browsing-topics", "camera", "display-capture", "geolocation", "gyroscope",
+    "magnetometer", "microphone", "payment", "usb",
+))
+# Maksymalna liczba pól w formularzu (domyślnie 1000) – mniej pracy przy złośliwie rozdmuchanych formularzach.
+DATA_UPLOAD_MAX_NUMBER_FIELDS = 500
 
 # E-maile (link „Nie pamiętasz hasła?”). Serwer SMTP ze zmiennych środowiskowych; hasło SMTP trzymamy
 # w sekrecie Container Apps. Bez EMAIL_HOST wiadomości trafiają na standardowe wyjście – lokalnie link
@@ -175,6 +207,8 @@ if os.environ.get("AZURE_ACCOUNT_NAME"):
         "account_name": os.environ["AZURE_ACCOUNT_NAME"],
         "azure_container": os.environ.get("AZURE_CONTAINER", "media"),
         "overwrite_files": False,
+        # Pliki mają unikalne nazwy i nie są nadpisywane, więc przeglądarka może je trzymać tydzień.
+        "cache_control": "public, max-age=604800",
     }
     if os.environ.get("AZURE_ACCOUNT_KEY"):
         azure_options["account_key"] = os.environ["AZURE_ACCOUNT_KEY"]
@@ -185,6 +219,26 @@ if os.environ.get("AZURE_ACCOUNT_NAME"):
 
         azure_options["token_credential"] = DefaultAzureCredential()
     STORAGES["default"] = {"BACKEND": "storages.backends.azure_storage.AzureStorage", "OPTIONS": azure_options}
+
+# Content-Security-Policy: wszystko tylko z naszej domeny, zdjęcia też z Azure Blob Storage.
+# Bez 'unsafe-inline' – w szablonach nie ma wbudowanych skryptów ani stylów.
+CSP_IMG_SOURCES = ["'self'", "data:"]
+if os.environ.get("AZURE_ACCOUNT_NAME"):
+    CSP_IMG_SOURCES.append(f"https://{os.environ['AZURE_ACCOUNT_NAME']}.blob.core.windows.net")
+CSP_IMG_SOURCES += env_list("DJANGO_CSP_IMG_EXTRA")
+CONTENT_SECURITY_POLICY = "; ".join([
+    "default-src 'self'",
+    "script-src 'self'",
+    "style-src 'self'",
+    f"img-src {' '.join(CSP_IMG_SOURCES)}",
+    "font-src 'self'",
+    "connect-src 'self'",
+    "form-action 'self'",
+    "frame-ancestors 'none'",
+    "base-uri 'self'",
+    "object-src 'none'",
+    "report-uri /bezpieczenstwo/csp-raport/",
+] + ([] if DEBUG else ["upgrade-insecure-requests"]))
 
 # --- Aplikacja za load balancerem, który kończy TLS ---
 # Certyfikat jest na load balancerze (nie na serwerze aplikacji). Do aplikacji ruch idzie już po HTTP
@@ -200,6 +254,10 @@ if not DEBUG:
     # Przeglądarka zawsze rozmawia z nami po HTTPS (przekierowanie HTTP -> HTTPS robi load balancer).
     SESSION_COOKIE_SECURE = True
     CSRF_COOKIE_SECURE = True
+    # Prefiks __Host-: przeglądarka przyjmie ciasteczko tylko z HTTPS, bez atrybutu Domain i dla całej strony –
+    # subdomena (np. przejęta) nie podrzuci nam własnej sesji ani tokenu CSRF.
+    SESSION_COOKIE_NAME = "__Host-sessionid"
+    CSRF_COOKIE_NAME = "__Host-csrftoken"
     # HSTS: przeglądarka przez rok sama zamienia http:// na https:// (w Azure też ustawione zmienną środowiskową).
     SECURE_HSTS_SECONDS = int(os.environ.get("DJANGO_HSTS_SECONDS", str(60 * 60 * 24 * 365)))
     SECURE_CONTENT_TYPE_NOSNIFF = True
@@ -212,7 +270,8 @@ if not DEBUG:
 LOGGING = {
     "version": 1,
     "disable_existing_loggers": False,
-    "handlers": {"console": {"class": "logging.StreamHandler"}},
+    "formatters": {"simple": {"format": "%(asctime)s %(levelname)s %(name)s %(message)s"}},
+    "handlers": {"console": {"class": "logging.StreamHandler", "formatter": "simple"}},
     "root": {"handlers": ["console"], "level": os.environ.get("DJANGO_LOG_LEVEL", "INFO")},
 }
 

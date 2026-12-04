@@ -90,7 +90,7 @@ flowchart TB
     subgraph PROD[owocownik.pl]
       LATEST -->|Tak| OIDC{Logowanie do Azure<br>OIDC, tożsamość produkcji}
       OIDC -->|OK| SNAP[Zapamiętanie wersji aplikacji i zadania<br>oraz czasu do odtworzenia bazy]
-      SNAP --> MIG[Zadanie owoce-init<br>migrate, createcachetable, zdjęcia]
+      SNAP --> MIG[Zadanie owoce-init<br>migrate, zdjęcia, sprzątanie dziennika]
       MIG --> MIGOK{Migracje OK?}
       MIGOK -->|Nie| RBJ[Przywrócenie obrazu zadania<br>aplikacja zostaje na starej wersji]
       MIGOK -->|Tak| REL[Aktualizacja Container App]

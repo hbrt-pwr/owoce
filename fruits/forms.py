@@ -28,21 +28,28 @@ class SignUpForm(UserCreationForm):
 
 
 class LoginForm(AuthenticationForm):
-    """Logowanie z czytelnym komunikatem dla konta, które jeszcze nie potwierdziło e-maila.
+    """Logowanie z czytelnym komunikatem dla konta niepotwierdzonego albo zablokowanego przez admina.
 
     Komunikat pojawia się tylko przy poprawnym haśle – nie zdradza, czy dana nazwa istnieje.
     """
     unconfirmed = False
+    blocked = False
 
     def clean(self):
         try:
             return super().clean()
         except forms.ValidationError:
             username, password = self.cleaned_data.get("username"), self.cleaned_data.get("password")
-            user = User.objects.filter(username=username, is_active=False, email_confirmation__isnull=False).first()
+            user = User.objects.filter(username=username, is_active=False).first()
             if user is not None and password and user.check_password(password):
-                self.unconfirmed = True
-                raise forms.ValidationError("Konto nie jest jeszcze potwierdzone.", code="unconfirmed") from None
+                if hasattr(user, "email_confirmation"):
+                    self.unconfirmed = True
+                    raise forms.ValidationError("Konto nie jest jeszcze potwierdzone.", code="unconfirmed") from None
+                from . import audit
+
+                self.blocked = True
+                audit.log_event(audit.Kind.LOGIN_BLOCKED, self.request, user=user)
+                raise forms.ValidationError("Konto jest zablokowane.", code="blocked") from None
             raise
 
 

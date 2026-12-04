@@ -1,0 +1,6 @@
+{% extends "admin/index.html" %}
+{% block content %}
+<div class="module"><h2><a href="{% url 'security_dashboard' %}">🔒 Bezpieczeństwo</a></h2>
+  <table><tr><td>Podsumowanie zdarzeń, podejrzane adresy, blokady IP, aktywne sesje, podgląd żądania.</td></tr></table></div>
+{{ block.super }}
+{% endblock %}

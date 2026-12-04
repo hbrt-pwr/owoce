@@ -59,7 +59,7 @@
       </form>
       {% if my_rating %}
         <form method="post" action="{% url 'delete_rating' my_rating.pk %}" class="inline">{% csrf_token %}
-          <button class="link danger" onclick="return confirm('Usunąć Twoją ocenę?')">Usuń moją ocenę</button>
+          <button class="link danger" data-confirm="Usunąć Twoją ocenę?">Usuń moją ocenę</button>
         </form>
       {% endif %}
     {% else %}
@@ -78,7 +78,7 @@
         <small class="muted">smak {{ r.taste }} · tekstura {{ r.texture }} · soczystość {{ r.juiciness }} · wygląd {{ r.look }} · {{ r.updated_at|date:"j E Y, H:i" }}</small>
         {% if user.is_staff and r.user != user %}
           <form method="post" action="{% url 'delete_rating' r.pk %}" class="inline">{% csrf_token %}
-            <button class="link danger" onclick="return confirm('Usunąć tę ocenę (moderacja)?')">usuń</button>
+            <button class="link danger" data-confirm="Usunąć tę ocenę (moderacja)?">usuń</button>
           </form>
         {% endif %}
       </div>
