@@ -1,0 +1,12 @@
+/* Dodatki do panelu admina – zamiast atrybutów style (CSP: style-src 'self'). */
+.owoc-thumb { object-fit: cover; border-radius: 4px; }
+.owoc-thumb-40 { width: 40px; height: 40px; }
+.owoc-thumb-60 { width: 60px; height: 60px; }
+.sev-info { color: #2e7d32; }
+.sev-warn { color: #b26a00; font-weight: bold; }
+.sev-crit { color: #c62828; font-weight: bold; }
+.owoc-activity td, .owoc-activity th { padding: 2px 8px; }
+.owoc-sec-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 20px; }
+.owoc-sec-grid table { width: 100%; }
+.owoc-sec-config td { vertical-align: top; word-break: break-word; }
+.owoc-sec-links a { margin-right: 14px; }

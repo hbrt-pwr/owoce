@@ -1,0 +1,22 @@
+{% extends "admin/base_site.html" %}
+{% load static %}
+{% block extrastyle %}{{ block.super }}<link rel="stylesheet" href="{% static 'admin-extra.css' %}">{% endblock %}
+{% block breadcrumbs %}<div class="breadcrumbs"><a href="{% url 'admin:index' %}">Start</a> ›
+  <a href="{% url 'security_dashboard' %}">Bezpieczeństwo</a> › Podgląd żądania</div>{% endblock %}
+{% block content %}
+<p>Tak aplikacja widzi to żądanie – po przejściu przez load balancer (ingress Azure Container Apps), który kończy TLS
+  i dopisuje nagłówki <code>X-Forwarded-*</code>. Wartości ciasteczek są ukryte.</p>
+<div class="module">
+  <h2>Podsumowanie</h2>
+  <table class="owoc-sec-config">{% for name, value in summary %}<tr><th>{{ name }}</th><td><code>{{ value }}</code></td></tr>{% endfor %}</table>
+</div>
+<div class="module">
+  <h2>Nagłówki żądania</h2>
+  <table class="owoc-sec-config">{% for name, value in headers %}<tr><th>{{ name }}</th><td><code>{{ value }}</code></td></tr>{% endfor %}</table>
+</div>
+<div class="module">
+  <h2>Nagłówki bezpieczeństwa w odpowiedzi</h2>
+  <p>Faktyczne nagłówki widać w narzędziach przeglądarki (F12 → Sieć) albo: <code>curl -I https://owocownik.pl/</code></p>
+  <table class="owoc-sec-config">{% for name, value in response_headers %}<tr><th>{{ name }}</th><td><code>{{ value }}</code></td></tr>{% endfor %}</table>
+</div>
+{% endblock %}

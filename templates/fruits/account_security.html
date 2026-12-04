@@ -1,0 +1,33 @@
+{% extends "base.html" %}
+{% block title %}Bezpieczeństwo konta{% endblock %}
+{% block content %}
+<h1>🔒 Bezpieczeństwo konta</h1>
+<p class="muted">Gdzie jesteś zalogowany(-a) i co ostatnio działo się na Twoim koncie.
+  {% if failed_logins %}<strong>Nieudanych prób logowania w ostatnich 30 dniach: {{ failed_logins }}.</strong>
+  Jeśli to nie Ty – <a href="{% url 'password_change' %}">zmień hasło</a>.{% endif %}</p>
+
+<h2>Aktywne sesje</h2>
+<table class="table">
+  <tr><th>Przeglądarka</th><th>Adres IP</th><th>Zalogowano</th><th>Ostatnia aktywność</th></tr>
+  {% for s in active_sessions %}
+    <tr><td>{{ s.user_agent|truncatechars:70|default:"—" }}{% if s.session_key == current_key %} <span class="pill">ta sesja</span>{% endif %}</td>
+      <td>{{ s.ip|default:"—" }}</td><td>{{ s.created_at|date:"j E Y, H:i" }}</td><td>{{ s.last_seen|date:"j E Y, H:i" }}</td></tr>
+  {% empty %}
+    <tr><td colspan="4" class="muted">Brak zapisanych sesji.</td></tr>
+  {% endfor %}
+</table>
+<form method="post">{% csrf_token %}
+  <button data-confirm="Wylogować wszystkie pozostałe urządzenia?">Wyloguj pozostałe urządzenia</button>
+  <a href="{% url 'password_change' %}">Zmień hasło</a>
+</form>
+
+<h2>Ostatnie zdarzenia</h2>
+<table class="table">
+  <tr><th>Czas</th><th>Zdarzenie</th><th>Adres IP</th></tr>
+  {% for e in events %}
+    <tr><td>{{ e.created_at|date:"j E Y, H:i:s" }}</td><td>{{ e.get_kind_display }}</td><td>{{ e.ip|default:"—" }}</td></tr>
+  {% empty %}
+    <tr><td colspan="3" class="muted">Brak zdarzeń.</td></tr>
+  {% endfor %}
+</table>
+{% endblock %}

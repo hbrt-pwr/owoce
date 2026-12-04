@@ -35,12 +35,13 @@ if [ -z "$DAST_SESSION" ]; then
 fi
 
 # Bez działającej sesji skan sprawdziłby tylko strony publiczne, a wyglądałby na udany.
+# Produkcyjne nazwy ciasteczek mają prefiks __Host- (config/settings.py).
 compose exec -T web python - "$DAST_SESSION" <<'PY'
 import sys
 import urllib.request
 
 req = urllib.request.Request("http://localhost:8000/konto/password_change/", headers={
-    "Cookie": f"sessionid={sys.argv[1]}", "X-Forwarded-Proto": "https"})
+    "Cookie": f"__Host-sessionid={sys.argv[1]}", "X-Forwarded-Proto": "https"})
 url = urllib.request.urlopen(req, timeout=10).geturl()
 if not url.endswith("/konto/password_change/"):
     sys.exit("Sesja testowa nie działa: " + url)
@@ -73,8 +74,8 @@ run_zap() { # <nazwa przebiegu> <nagłówek Cookie>
     gate=1
   fi
 }
-run_zap anonimowy "csrftoken=$DAST_CSRF"
-run_zap zalogowany "sessionid=$DAST_SESSION; csrftoken=$DAST_CSRF"
+run_zap anonimowy "__Host-csrftoken=$DAST_CSRF"
+run_zap zalogowany "__Host-sessionid=$DAST_SESSION; __Host-csrftoken=$DAST_CSRF"
 
 # Ścieżki względne: Python na Windows nie rozumie ścieżek Git Bash.
 cp gate.py "$OUT/gate.py"

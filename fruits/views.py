@@ -15,7 +15,7 @@ from django.utils.encoding import force_str
 from django.utils.http import urlsafe_base64_decode
 from django.views.decorators.http import require_POST
 
-from . import accounts
+from . import accounts, audit
 from .forms import CommentForm, RatingForm, ResendConfirmationForm, SignUpForm
 from .models import CRITERIA, VERDICTS, Category, Comment, EmailConfirmation, Fruit, Rating, tier_for, verdict_for
 
@@ -107,6 +107,7 @@ def rate(request, slug):
         rating.user = request.user
         rating.fruit = fruit
         rating.save()
+        audit.log_event(audit.Kind.RATING_SAVED, request, owoc=fruit.slug, wynik=rating.score)
         messages.success(request, f"Zapisano Twoją ocenę: {rating.score}/100 ({rating.verdict}).")
     else:
         messages.error(request, "Ocena niepoprawna – każde kryterium musi mieć wartość 0–10.")
@@ -120,6 +121,8 @@ def delete_rating(request, pk):
     if rating.user != request.user and not request.user.is_staff:
         raise PermissionDenied
     fruit = rating.fruit
+    audit.log_event(audit.Kind.RATING_DELETED, request, owoc=fruit.slug, autor=rating.user.username,
+                    moderacja=rating.user != request.user)
     rating.delete()
     messages.info(request, "Ocena usunięta.")
     return redirect(fruit)
@@ -139,6 +142,7 @@ def add_comment(request, slug):
             # Tylko jeden poziom odpowiedzi – odpowiedź na odpowiedź trafia do wątku głównego.
             comment.parent = parent.parent or parent
         comment.save()
+        audit.log_event(audit.Kind.COMMENT_ADDED, request, owoc=fruit.slug, komentarz=comment.pk)
         messages.success(request, "Dodano komentarz.")
     else:
         messages.error(request, "Komentarz nie może być pusty.")
@@ -152,6 +156,8 @@ def delete_comment(request, pk):
     if comment.user != request.user and not request.user.is_staff:
         raise PermissionDenied
     fruit = comment.fruit
+    audit.log_event(audit.Kind.COMMENT_DELETED, request, owoc=fruit.slug, autor=comment.user.username,
+                    tresc=comment.text[:100], moderacja=comment.user != request.user)
     comment.delete()
     messages.info(request, "Komentarz usunięty.")
     return redirect(f"{fruit.get_absolute_url()}#komentarze")
@@ -174,6 +180,7 @@ def signup(request):
             log.exception("Nie udało się wysłać e-maila potwierdzającego rejestrację")
             messages.error(request, "Nie udało się wysłać e-maila z linkiem potwierdzającym. Spróbuj za kilka minut.")
         else:
+            audit.log_event(audit.Kind.SIGNUP, request, user=user)
             request.session["signup_email"] = user.email
             return redirect("signup_done")
     return render(request, "registration/signup.html", {"form": form})
@@ -220,6 +227,7 @@ def confirm_email(request, uidb64, token):
         user.save(update_fields=["is_active"])
         EmailConfirmation.objects.filter(user=user).delete()
         request.session.pop("signup_email", None)
+        audit.log_event(audit.Kind.EMAIL_CONFIRMED, request, user=user)
         login(request, user)
         messages.success(request, f"Witaj, {user.username}! Adres e-mail potwierdzony, konto aktywne.")
         return redirect("home")

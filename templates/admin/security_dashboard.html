@@ -1,0 +1,62 @@
+{% extends "admin/base_site.html" %}
+{% load static %}
+{% block extrastyle %}{{ block.super }}<link rel="stylesheet" href="{% static 'admin-extra.css' %}">{% endblock %}
+{% block breadcrumbs %}<div class="breadcrumbs"><a href="{% url 'admin:index' %}">Start</a> › Bezpieczeństwo</div>{% endblock %}
+{% block content %}
+<p class="owoc-sec-links">
+  <a href="{% url 'admin:fruits_securityevent_changelist' %}">Dziennik zdarzeń</a>
+  <a href="{% url 'admin:fruits_usersession_changelist' %}?stan=aktywne">Aktywne sesje ({{ active_sessions }})</a>
+  <a href="{% url 'admin:fruits_ipblock_changelist' %}">Blokady IP</a>
+  <a href="{% url 'admin:auth_user_changelist' %}">Użytkownicy</a>
+  <a href="{% url 'admin:admin_logentry_changelist' %}">Historia zmian w panelu</a>
+  <a href="{% url 'request_inspector' %}">Podgląd żądania</a>
+</p>
+<div class="owoc-sec-grid">
+  <div class="module">
+    <h2>Zdarzenia z ostatnich 24 h ({{ total_24h }})</h2>
+    <table>
+      {% for k in kinds %}
+        <tr><td><a href="{% url 'admin:fruits_securityevent_changelist' %}?kind__exact={{ k.value }}">{{ k.label }}</a></td>
+          <td class="{% if k.severity == 'krytyczne' %}sev-crit{% elif k.severity == 'ostrzeżenie' %}sev-warn{% else %}sev-info{% endif %}">{{ k.n }}</td></tr>
+      {% empty %}<tr><td>Brak zdarzeń.</td></tr>{% endfor %}
+    </table>
+  </div>
+  <div class="module">
+    <h2>Najaktywniejsze podejrzane adresy (24 h)</h2>
+    <table>
+      <tr><th>IP</th><th>zdarzeń</th><th>nieudane logowania</th><th>WAF</th><th></th></tr>
+      {% for row in top_ips %}
+        <tr><td><a href="{% url 'admin:fruits_securityevent_changelist' %}?q={{ row.ip }}">{{ row.ip }}</a></td>
+          <td>{{ row.n }}</td><td>{{ row.failed }}</td><td>{{ row.waf }}</td>
+          <td>{% if row.blocked %}zablokowany{% else %}
+            <form method="post">{% csrf_token %}<input type="hidden" name="ip" value="{{ row.ip }}"><input type="submit" value="Zablokuj 24 h"></form>{% endif %}</td></tr>
+      {% empty %}<tr><td colspan="5">Brak.</td></tr>{% endfor %}
+    </table>
+    <form method="post">{% csrf_token %}<p>Zablokuj adres na 24 h: <input name="ip" placeholder="203.0.113.7" size="18"> <input type="submit" value="Zablokuj"></p></form>
+  </div>
+  <div class="module">
+    <h2>Aktywne blokady IP</h2>
+    <table>
+      <tr><th>adres / sieć</th><th>powód</th><th>wygasa</th></tr>
+      {% for b in blocks %}
+        <tr><td><a href="{% url 'admin:fruits_ipblock_change' b.pk %}">{{ b.network }}</a></td><td>{{ b.reason }}{% if b.automatic %} (auto){% endif %}</td>
+          <td>{{ b.expires_at|date:"j E, H:i"|default:"nigdy" }}</td></tr>
+      {% empty %}<tr><td colspan="3">Brak.</td></tr>{% endfor %}
+    </table>
+  </div>
+  <div class="module">
+    <h2>Ostatnie ostrzeżenia</h2>
+    <table>
+      {% for e in warnings %}
+        <tr><td>{{ e.created_at|date:"j E, H:i:s" }}</td><td>{{ e.get_kind_display }}</td><td>{{ e.username|default:e.ip|default:"—" }}</td></tr>
+      {% empty %}<tr><td>Brak.</td></tr>{% endfor %}
+    </table>
+  </div>
+</div>
+<div class="module">
+  <h2>Konfiguracja ochrony</h2>
+  <table class="owoc-sec-config">
+    {% for name, value in config %}<tr><th>{{ name }}</th><td><code>{{ value }}</code></td></tr>{% endfor %}
+  </table>
+</div>
+{% endblock %}

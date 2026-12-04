@@ -9,9 +9,8 @@ from pathlib import Path
 RISK = {0: "info", 1: "niskie", 2: "ŚREDNIE", 3: "WYSOKIE"}
 
 # Świadome wyjątki: numer reguły ZAP -> uzasadnienie. Każdy wpis przechodzi recenzję w PR.
-EXCEPTIONS: dict[str, str] = {
-    "10038": "brak CSP – znany dług: szablony mają onclick, najpierw trzeba przenieść je do plików .js",
-}
+# 10038 (brak CSP) usunięty w L7: nagłówek Content-Security-Policy jest na każdej odpowiedzi (fruits/headers.py).
+EXCEPTIONS: dict[str, str] = {}
 
 
 def check(report, summary):

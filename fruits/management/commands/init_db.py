@@ -1,4 +1,4 @@
-"""Przygotowanie bazy przy wdrożeniu: migracje + przykładowe zdjęcia.
+"""Przygotowanie bazy przy wdrożeniu: migracje + przykładowe zdjęcia + sprzątanie danych bezpieczeństwa.
 
 Uruchomienie: python manage.py init_db
 W Azure uruchamia to jednorazowe zadanie (Container Apps Job) przy każdym wdrożeniu – nie robią tego
@@ -14,6 +14,6 @@ class Command(BaseCommand):
 
     def handle(self, *args, **options):
         call_command("migrate", interactive=False)
-        call_command("createcachetable")  # tabela cache "ratelimit" (wspólne limity żądań)
         call_command("load_sample_photos")
+        call_command("security_cleanup")  # stare wpisy dziennika zdarzeń, wygasłe sesje i blokady
         self.stdout.write(self.style.SUCCESS("Baza gotowa."))

@@ -395,15 +395,18 @@ class RateLimitTests(TestCase):
     def setUp(self):
         from django.core.cache import caches
 
+        from . import firewall, ratelimit
+
         caches["default"].clear()
-        caches["ratelimit"].clear()
+        ratelimit.reset_counters()
+        firewall.invalidate_blocklist()
 
     def test_global_limit_per_ip(self):
         from unittest import mock
 
         from . import ratelimit
 
-        with mock.patch.object(ratelimit, "GLOBAL_LIMIT", (5, 60)):
+        with mock.patch.object(ratelimit, "GLOBAL_LIMIT", (5, 60)), mock.patch("time.time", return_value=1_800_000_010):
             for _ in range(5):
                 self.assertEqual(self.client.get(reverse("how_we_rate")).status_code, 200)
             r = self.client.get(reverse("how_we_rate"))
@@ -460,16 +463,13 @@ class RateLimitTests(TestCase):
         with override_settings(RATELIMIT_USE_X_FORWARDED_FOR=False):
             self.assertEqual(client_ip(req), "10.0.0.5")
 
-    def test_broken_cache_does_not_block_site(self):
+    def test_broken_counter_store_does_not_block_site(self):
         from unittest import mock
 
-        from django.core.cache.backends.db import DatabaseCache
-        from django.core.cache.backends.locmem import LocMemCache
-
-        with mock.patch.object(LocMemCache, "add", side_effect=RuntimeError("cache padł")), \
-                mock.patch.object(DatabaseCache, "add", side_effect=RuntimeError("cache padł")), \
-                self.assertLogs("fruits.ratelimit", "ERROR"):
-            self.assertEqual(self.client.get(reverse("home")).status_code, 200)
+        broken = mock.patch("fruits.ratelimit.shared_add", side_effect=RuntimeError("baza liczników padła"))
+        with broken, self.assertLogs("fruits.ratelimit", "ERROR"):
+            for _ in range(12):  # więcej niż SYNC_EVERY – ogólny limit też próbuje wysłać licznik
+                self.assertEqual(self.client.get(reverse("home")).status_code, 200)
             self.assertEqual(self.client.post(reverse("password_check"), {"password": "x"}).status_code, 200)
 
 
@@ -527,3 +527,557 @@ class CloudReadinessTests(TestCase):
             )
             with open(img.image.path, "rb") as fh:
                 self.assertEqual(fh.read(), buf.getvalue())
+
+
+# ---------------------------------------------------------------------------------------------
+# L7 – bezpieczeństwo: nagłówki, Cache-Control, WAF, blokady IP, limity, dziennik zdarzeń, sesje
+# ---------------------------------------------------------------------------------------------
+class SecurityTestCase(TestCase):
+    def setUp(self):
+        from django.core.cache import caches
+
+        from . import firewall, ratelimit
+
+        caches["default"].clear()
+        ratelimit.reset_counters()
+        firewall.invalidate_blocklist()
+        self.addCleanup(firewall.invalidate_blocklist)
+        self.fruit = Fruit.objects.get(slug="jablko")
+        self.alice = User.objects.create_user("alice", email="alice@example.com", password=PW)
+        self.root = User.objects.create_superuser("root", email="root@example.com", password=PW)
+
+    def events(self, kind):
+        from .models import SecurityEvent
+
+        return SecurityEvent.objects.filter(kind=kind)
+
+
+class SecurityHeadersTests(SecurityTestCase):
+    def test_security_headers_on_every_page(self):
+        for url in [reverse("home"), reverse("login"), "/nie-ma-takiej-strony/", "/healthz/"]:
+            r = self.client.get(url)
+            csp = r["Content-Security-Policy"]
+            self.assertIn("default-src 'self'", csp, url)
+            self.assertIn("script-src 'self'", csp)
+            self.assertIn("frame-ancestors 'none'", csp)
+            self.assertNotIn("unsafe-inline", csp)
+            self.assertIn("camera=()", r["Permissions-Policy"])
+            self.assertEqual(r["Cross-Origin-Resource-Policy"], "same-origin")
+            self.assertEqual(r["X-Permitted-Cross-Domain-Policies"], "none")
+        r = self.client.get(reverse("home"))
+        self.assertEqual(r["X-Frame-Options"], "DENY")
+        self.assertEqual(r["X-Content-Type-Options"], "nosniff")
+        self.assertEqual(r["Referrer-Policy"], "same-origin")
+        self.assertEqual(r["Cross-Origin-Opener-Policy"], "same-origin")
+
+    def test_cache_control_policy(self):
+        public = self.client.get(reverse("home"))["Cache-Control"]
+        self.assertIn("private", public)
+        self.assertIn("no-cache", public)
+        self.assertNotIn("no-store", public)
+        for url in [reverse("login"), reverse("signup"), "/nie-ma-takiej-strony/"]:
+            self.assertIn("no-store", self.client.get(url)["Cache-Control"], url)
+        self.client.force_login(self.alice)
+        self.assertIn("no-store", self.client.get(reverse("home"))["Cache-Control"])  # strona z danymi zalogowanego
+
+    def test_templates_have_no_inline_scripts_or_styles(self):
+        from pathlib import Path
+
+        for path in Path("templates").rglob("*.html"):
+            html = path.read_text(encoding="utf-8")
+            for forbidden in ("onclick=", "onchange=", "onsubmit=", "<style", "style=\"", "javascript:"):
+                self.assertNotIn(forbidden, html, f"{path}: {forbidden}")
+        self.assertIn("confirm.js", self.client.get(reverse("home")).content.decode())
+
+    def test_rate_limit_page_is_csp_safe(self):
+        from django.test import RequestFactory
+
+        from .ratelimit import _too_many
+
+        r = _too_many(RequestFactory().get("/"), 30)
+        self.assertNotIn("<style", r.content.decode())
+        self.assertEqual(r["Retry-After"], "30")
+
+    def test_csp_allows_blob_storage_images(self):
+        import importlib
+
+        from config import settings as project_settings
+
+        with mock_env(AZURE_ACCOUNT_NAME="stkonto", DJANGO_CSP_IMG_EXTRA="https://cdn.example.com"):
+            csp = importlib.reload(project_settings).CONTENT_SECURITY_POLICY
+        importlib.reload(project_settings)
+        self.assertIn("img-src 'self' data: https://stkonto.blob.core.windows.net https://cdn.example.com", csp)
+
+
+def mock_env(**values):
+    from unittest import mock
+
+    return mock.patch.dict(os.environ, values)
+
+
+class FirewallTests(SecurityTestCase):
+    def test_attacks_are_blocked_and_logged(self):
+        from .models import SecurityEvent
+
+        attacks = [
+            reverse("home") + "?q=' OR 1=1 --",
+            reverse("home") + "?q=1 UNION/**/SELECT password FROM auth_user",
+            reverse("home") + "?q=<script>alert(1)</script>",
+            reverse("home") + "?q=%253Cscript%253Ealert(1)",  # podwójne kodowanie
+            reverse("home") + "?q=<img src=x onerror=alert(1)>",
+            reverse("home") + "?kategoria=../../etc/passwd",
+            reverse("home") + "?q=;cat /etc/hosts",
+            reverse("home") + "?q=${jndi:ldap://zly.example/a}",
+            "/.env",
+            "/.git/config",
+            "/wp-login.php",
+            "/backup.sql",
+        ]
+        responses = []
+        for url in attacks:
+            r = self.client.get(url)
+            self.assertEqual(r.status_code, 403, url)
+            self.assertContains(r, "Identyfikator zdarzenia", status_code=403)
+            responses.append(r)
+        # ta sama reguła z tego samego IP trafia do dziennika najwyżej raz na minutę (SCAN-01 ×3, XSS-01 ×2)
+        self.assertEqual(self.events(SecurityEvent.Kind.WAF_BLOCK).count(), len(attacks) - 3)
+        event = self.events(SecurityEvent.Kind.WAF_BLOCK).last()  # najstarsze
+        self.assertEqual(event.details["regula"], "SQLI-02")
+        self.assertIn("1=1", event.details["fragment"])
+        self.assertEqual(event.ip, "127.0.0.1")
+        self.assertContains(responses[0], event.details["ref"], status_code=403)  # identyfikator do zgłoszenia pomyłki
+
+    def test_scanner_user_agent_and_bad_method(self):
+        self.assertEqual(self.client.get(reverse("home"), HTTP_USER_AGENT="sqlmap/1.8").status_code, 403)
+        r = self.client.generic("PUT", reverse("home"))
+        self.assertEqual(r.status_code, 405)
+        self.assertIn("POST", r["Allow"])
+        self.assertEqual(self.client.get(reverse("home") + "?q=" + "a" * 3000).status_code, 414)
+        self.assertEqual(self.client.post(reverse("home"), CONTENT_LENGTH=str(50 * 1024 * 1024)).status_code, 413)
+
+    def test_legitimate_traffic_passes(self):
+        self.assertEqual(self.client.get(reverse("home") + "?q=jabłko").status_code, 200)
+        self.assertEqual(self.client.get(reverse("home") + "?q=on i ona – \"słodkie\" & kwaśne").status_code, 200)
+        self.client.force_login(self.alice)
+        r = self.client.post(reverse("add_comment", args=["jablko"]),
+                             {"text": "Jabłko \"Ligol\" – najlepsze! On mówi, że 10/10 & basta; select owoc dnia."})
+        self.assertEqual(r.status_code, 302)
+        self.assertEqual(Comment.objects.count(), 1)
+
+    def test_passwords_are_not_inspected(self):
+        r = self.client.post(reverse("login"), {"username": "alice", "password": "Ab1' OR 1=1 --x"})
+        self.assertEqual(r.status_code, 200)  # zwykłe „złe hasło”, a nie blokada WAF
+
+    def test_detect_and_off_modes(self):
+        from .models import SecurityEvent
+
+        url = reverse("home") + "?q=<script>alert(1)</script>"
+        with override_settings(WAF_MODE="detect"):
+            self.assertEqual(self.client.get(url).status_code, 200)
+        self.assertEqual(self.events(SecurityEvent.Kind.WAF_DETECT).count(), 1)
+        with override_settings(WAF_MODE="off"):
+            self.assertEqual(self.client.get(url, REMOTE_ADDR="10.0.0.9").status_code, 200)
+        self.assertEqual(SecurityEvent.objects.filter(kind__startswith="waf").count(), 1)
+
+    def test_repeated_attacks_ban_the_address(self):
+        from .models import IPBlock, SecurityEvent
+
+        with override_settings(WAF_BAN_THRESHOLD=3):
+            for i in range(3):
+                self.assertEqual(self.client.get(f"/wp-login.php?n={i}").status_code, 403)
+        block = IPBlock.objects.get()
+        self.assertTrue(block.automatic)
+        self.assertEqual(block.network, "127.0.0.1/32")
+        self.assertEqual(self.events(SecurityEvent.Kind.AUTO_BAN).count(), 1)
+        r = self.client.get(reverse("home"))  # nawet zwykłe żądanie
+        self.assertEqual(r.status_code, 403)
+        self.assertContains(r, "adres IP jest zablokowany", status_code=403)
+        self.assertEqual(self.client.get("/healthz/").status_code, 200)  # sonda load balancera działa dalej
+        self.assertEqual(self.client.get(reverse("home"), REMOTE_ADDR="10.1.1.1").status_code, 200)
+
+    def test_ip_blocks_networks_and_expiry(self):
+        from datetime import timedelta
+
+        from django.core.exceptions import ValidationError
+        from django.utils import timezone
+
+        from .models import IPBlock
+
+        block = IPBlock.objects.create(network="203.0.113.0/24", reason="test")
+        self.assertEqual(self.client.get(reverse("home"), REMOTE_ADDR="203.0.113.77").status_code, 403)
+        self.assertEqual(self.client.get(reverse("home"), REMOTE_ADDR="203.0.114.1").status_code, 200)
+        block.expires_at = timezone.now() - timedelta(minutes=1)
+        block.save()
+        self.assertEqual(self.client.get(reverse("home"), REMOTE_ADDR="203.0.113.77").status_code, 200)
+        self.assertEqual(IPBlock.objects.create(network=" 2001:db8::1 ").network, "2001:db8::1/128")
+        with self.assertRaises(ValidationError):
+            IPBlock(network="nie-adres").clean()
+
+    def test_unblock_command(self):
+        from django.core.management import call_command
+
+        from .models import IPBlock
+
+        IPBlock.objects.create(network="198.51.100.0/24")
+        out = io.StringIO()
+        call_command("unblock_ip", stdout=out)
+        self.assertIn("198.51.100.0/24", out.getvalue())
+        call_command("unblock_ip", "198.51.100.20", stdout=out)
+        self.assertFalse(IPBlock.objects.exists())
+        self.assertEqual(self.client.get(reverse("home"), REMOTE_ADDR="198.51.100.20").status_code, 200)
+
+
+class AntiDdosTests(SecurityTestCase):
+    def test_global_limit_is_shared_between_processes(self):
+        """Główna poprawka: licznik nie zeruje się w innym procesie/instancji (wcześniej był w pamięci procesu)."""
+        from unittest import mock
+
+        from . import ratelimit
+
+        # stały zegar – przejście przez granicę minuty w trakcie testu wyzerowałoby okno
+        with mock.patch.object(ratelimit, "GLOBAL_LIMIT", (20, 60)), mock.patch("time.time", return_value=1_800_000_010):
+            for _ in range(11):  # 1. żądanie i co 10. trafiają do wspólnego licznika → w bazie 11
+                self.assertEqual(self.client.get(reverse("how_we_rate")).status_code, 200)
+            ratelimit.reset_counters()  # „inny proces gunicorna / inna instancja” – pusta pamięć lokalna
+            for _ in range(9):
+                self.assertEqual(self.client.get(reverse("how_we_rate")).status_code, 200)
+            self.assertEqual(self.client.get(reverse("how_we_rate")).status_code, 429)
+
+    def test_flood_gets_automatic_ban(self):
+        from unittest import mock
+
+        from . import ratelimit
+        from .models import IPBlock, SecurityEvent
+
+        with mock.patch.object(ratelimit, "GLOBAL_LIMIT", (5, 60)), mock.patch("time.time", return_value=1_800_000_010):
+            codes = [self.client.get(reverse("how_we_rate")).status_code for _ in range(12)]
+        self.assertEqual(codes[:5], [200] * 5)
+        self.assertEqual(codes[5:11], [429] * 6)
+        self.assertEqual(codes[11], 403)  # po przekroczeniu 2× limitu adres jest zablokowany
+        self.assertTrue(IPBlock.objects.get(network="127.0.0.1/32").automatic)
+        self.assertEqual(self.events(SecurityEvent.Kind.RATE_LIMITED).count(), 1)
+        self.assertEqual(self.events(SecurityEvent.Kind.AUTO_BAN).count(), 1)
+
+    def test_repeated_windows_get_ban(self):
+        from unittest import mock
+
+        from . import ratelimit
+        from .models import IPBlock
+
+        with mock.patch.object(ratelimit, "GLOBAL_LIMIT", (3, 60)):
+            for minute in range(3):
+                with mock.patch("time.time", return_value=1_800_000_000 + minute * 60):
+                    for _ in range(5):
+                        self.client.get(reverse("how_we_rate"))
+        self.assertTrue(IPBlock.objects.filter(network="127.0.0.1/32", automatic=True).exists())
+
+    def test_shared_counter_is_cumulative(self):
+        from .ratelimit import shared_add
+
+        self.assertEqual(shared_add("x", 3, 60), 3)
+        self.assertEqual(shared_add("x", 4, 60), 7)
+        self.assertEqual(shared_add("y", 1, 60), 1)
+
+
+class AuditLogTests(SecurityTestCase):
+    def test_login_logout_and_failed_login_are_logged(self):
+        from .models import SecurityEvent, UserSession
+
+        self.client.post(reverse("login"), {"username": "alice", "password": "zle-haslo"}, HTTP_USER_AGENT="Firefox")
+        failed = self.events(SecurityEvent.Kind.LOGIN_FAILED).get()
+        self.assertEqual((failed.username, failed.user, failed.ip), ("alice", self.alice, "127.0.0.1"))
+        self.assertNotIn("zle-haslo", str(failed.details))
+        self.client.post(reverse("login"), {"username": "nikt", "password": "x"})
+        self.assertFalse(self.events(SecurityEvent.Kind.LOGIN_FAILED).get(username="nikt").details["konto_istnieje"])
+
+        self.client.post(reverse("login"), {"username": "alice", "password": PW}, HTTP_USER_AGENT="Firefox")
+        self.assertEqual(self.events(SecurityEvent.Kind.LOGIN).get().user, self.alice)
+        tracked = UserSession.objects.get(user=self.alice)
+        self.assertEqual((tracked.ip, tracked.user_agent), ("127.0.0.1", "Firefox"))
+        self.assertTrue(tracked.is_active)
+
+        self.client.post(reverse("logout"), HTTP_USER_AGENT="Firefox")
+        self.assertEqual(self.events(SecurityEvent.Kind.LOGOUT).get().user, self.alice)
+        tracked.refresh_from_db()
+        self.assertEqual(tracked.end_reason, "wylogowanie")
+
+    def test_user_activity_is_logged(self):
+        from .models import SecurityEvent
+
+        self.client.force_login(self.alice)
+        self.client.post(reverse("rate", args=["jablko"]), SCORES)
+        self.client.post(reverse("add_comment", args=["jablko"]), {"text": "Dobre"})
+        comment = Comment.objects.get()
+        self.client.post(reverse("delete_comment", args=[comment.pk]))
+        self.client.post(reverse("delete_rating", args=[Rating.objects.get().pk]))
+        kinds = list(SecurityEvent.objects.filter(user=self.alice).values_list("kind", flat=True))
+        for kind in ("rating_saved", "comment_added", "comment_deleted", "rating_deleted"):
+            self.assertIn(kind, kinds)
+        self.assertEqual(self.events(SecurityEvent.Kind.COMMENT_DELETED).get().details["tresc"], "Dobre")
+
+    def test_signup_confirmation_and_password_reset_are_logged(self):
+        from .models import SecurityEvent
+
+        self.client.post(reverse("signup"), {"username": "nowy", "email": "nowy@example.com", "password1": PW, "password2": PW})
+        self.client.post(_confirmation_link())
+        self.assertTrue(self.events(SecurityEvent.Kind.SIGNUP).filter(username="nowy").exists())
+        self.assertTrue(self.events(SecurityEvent.Kind.EMAIL_CONFIRMED).filter(username="nowy").exists())
+        self.client.post(reverse("password_reset"), {"email": "alice@example.com"})
+        self.assertEqual(self.events(SecurityEvent.Kind.PASSWORD_RESET_REQUEST).get().details["email"], "alice@example.com")
+
+    def test_password_reset_ends_all_sessions(self):
+        from django.core import mail
+
+        from .models import SecurityEvent
+
+        other = self.client_class()
+        other.force_login(self.alice)
+        self.client.post(reverse("password_reset"), {"email": "alice@example.com"})
+        link = next(line.strip() for line in mail.outbox[-1].body.splitlines() if "/konto/reset/" in line)
+        r = self.client.get(link, follow=True)
+        new = "Nowe-Haslo-456!"
+        self.client.post(r.redirect_chain[-1][0], {"new_password1": new, "new_password2": new})
+        self.assertTrue(self.events(SecurityEvent.Kind.PASSWORD_RESET_DONE).filter(user=self.alice).exists())
+        self.assertNotContains(other.get(reverse("home")), "Wyloguj")
+
+    def test_password_change_keeps_current_session_only(self):
+        from .models import SecurityEvent
+
+        other = self.client_class()
+        other.force_login(self.alice)
+        self.client.force_login(self.alice)
+        new = "Nowe-Haslo-456!"
+        r = self.client.post(reverse("password_change"), {"old_password": PW, "new_password1": new, "new_password2": new})
+        self.assertEqual(r.status_code, 302)
+        self.assertTrue(self.events(SecurityEvent.Kind.PASSWORD_CHANGED).exists())
+        self.assertContains(self.client.get(reverse("home")), "Wyloguj")
+        self.assertNotContains(other.get(reverse("home")), "Wyloguj")
+
+    def test_csrf_failure_and_csp_reports_are_logged(self):
+        import json
+
+        from django.test import Client
+
+        from .models import SecurityEvent
+
+        r = Client(enforce_csrf_checks=True).post(reverse("login"), {"username": "alice", "password": PW})
+        self.assertEqual(r.status_code, 403)
+        self.assertTrue(self.events(SecurityEvent.Kind.CSRF_FAILURE).exists())
+
+        report = {"csp-report": {"violated-directive": "script-src", "blocked-uri": "https://zly.example/x.js",
+                                 "document-uri": "https://owocownik.pl/"}}
+        r = self.client.post(reverse("csp_report"), json.dumps(report), content_type="application/csp-report")
+        self.assertEqual(r.status_code, 204)
+        self.assertEqual(self.events(SecurityEvent.Kind.CSP_VIOLATION).get().details["dyrektywa"], "script-src")
+        self.assertEqual(self.client.post(reverse("csp_report"), "{zle", content_type="application/json").status_code, 400)
+
+    def test_logging_failure_never_breaks_request(self):
+        from unittest import mock
+
+        from . import audit
+
+        with mock.patch.object(audit.SecurityEvent.objects, "create", side_effect=RuntimeError("baza padła")), \
+                self.assertLogs("fruits.audit", "ERROR"):
+            self.assertIsNone(audit.log_event(audit.Kind.LOGIN))
+            r = self.client.post(reverse("login"), {"username": "alice", "password": "zle"})
+        self.assertEqual(r.status_code, 200)
+
+    def test_cleanup_command(self):
+        from datetime import timedelta
+
+        from django.core.management import call_command
+        from django.utils import timezone
+
+        from .models import SecurityEvent
+
+        old = SecurityEvent.objects.create(kind=SecurityEvent.Kind.LOGIN)
+        SecurityEvent.objects.filter(pk=old.pk).update(created_at=timezone.now() - timedelta(days=400))
+        SecurityEvent.objects.create(kind=SecurityEvent.Kind.LOGIN)
+        call_command("security_cleanup", stdout=io.StringIO())
+        self.assertEqual(SecurityEvent.objects.count(), 1)
+
+
+class SessionMonitorTests(SecurityTestCase):
+    def login(self, user=None, ua="Firefox"):
+        client = self.client_class(HTTP_USER_AGENT=ua)
+        client.post(reverse("login"), {"username": (user or self.alice).username, "password": PW})
+        return client
+
+    def test_stolen_cookie_from_other_browser_ends_session(self):
+        from .models import SecurityEvent, UserSession
+
+        client = self.login()
+        self.assertContains(client.get(reverse("home")), "Wyloguj")
+        r = client.get(reverse("home"), HTTP_USER_AGENT="curl/8.0")
+        self.assertRedirects(r, reverse("login") + "?next=/", fetch_redirect_response=False)
+        self.assertNotContains(client.get(reverse("home")), "Wyloguj")
+        self.assertEqual(self.events(SecurityEvent.Kind.SESSION_SUSPICIOUS).get().user, self.alice)
+        self.assertFalse(self.events(SecurityEvent.Kind.LOGOUT).exists())
+        self.assertEqual(UserSession.objects.get().end_reason, "podejrzana – inna przeglądarka")
+
+    def test_idle_timeout_is_shorter_for_admins(self):
+        import time
+
+        from . import sessions
+        from .models import SecurityEvent
+
+        alice, root = self.login(), self.login(self.root)
+        for client in (alice, root):
+            s = client.session
+            s[sessions.SEEN_KEY] = time.time() - 2 * 3600  # 2 h bezczynności
+            s.save()
+        self.assertContains(alice.get(reverse("home")), "Wyloguj")  # zwykły użytkownik: limit 3 dni
+        r = root.get(reverse("home"), follow=True)  # admin: limit 30 min
+        self.assertContains(r, "Sesja wygasła z powodu bezczynności")
+        self.assertEqual(self.events(SecurityEvent.Kind.SESSION_IDLE).get().user, self.root)
+
+    def test_last_seen_and_sessions_from_before_monitoring(self):
+        from . import sessions
+        from .models import UserSession
+
+        client = self.login()
+        UserSession.objects.all().delete()  # jak sesja sprzed wdrożenia monitoringu
+        s = client.session
+        del s[sessions.SEEN_KEY]
+        del s[sessions.UA_KEY]
+        s.save()
+        client.get(reverse("home"))
+        self.assertEqual(UserSession.objects.get().user, self.alice)
+
+    def test_user_sees_sessions_and_logs_out_other_devices(self):
+        from .models import SecurityEvent
+
+        laptop, phone = self.login(ua="Firefox"), self.login(ua="Telefon")
+        page = laptop.get(reverse("account_security"))
+        self.assertContains(page, "Telefon")
+        self.assertContains(page, "ta sesja")
+        self.assertContains(self.client.get(reverse("profile", args=["alice"])), "Bezpieczeństwo konta", count=0)
+        self.assertContains(laptop.get(reverse("profile", args=["alice"])), "Bezpieczeństwo konta")
+        laptop.post(reverse("account_security"))
+        self.assertNotContains(phone.get(reverse("home")), "Wyloguj")
+        self.assertContains(laptop.get(reverse("home")), "Wyloguj")
+        self.assertEqual(self.events(SecurityEvent.Kind.SESSION_TERMINATED).get().details["liczba_sesji"], 1)
+
+    def test_admin_blocks_user_and_ends_sessions(self):
+        from .models import SecurityEvent
+
+        victim = self.login()
+        admin = self.login(self.root)
+        r = admin.post(reverse("admin:auth_user_changelist"), {"action": "block", "_selected_action": [self.alice.pk, self.root.pk]})
+        self.assertEqual(r.status_code, 302)
+        self.alice.refresh_from_db()
+        self.assertFalse(self.alice.is_active)
+        self.assertNotContains(victim.get(reverse("home")), "Wyloguj")
+        self.assertTrue(User.objects.get(pk=self.root.pk).is_active)  # własnego konta nie zablokuje
+        self.assertEqual(self.events(SecurityEvent.Kind.USER_BLOCKED).get().user, self.alice)
+
+        r = self.client_class().post(reverse("login"), {"username": "alice", "password": PW})
+        self.assertContains(r, "zablokowane przez administratora")
+        self.assertEqual(self.events(SecurityEvent.Kind.LOGIN_BLOCKED).count(), 1)
+        r = self.client_class().post(reverse("login"), {"username": "alice", "password": "zle-haslo"})
+        self.assertNotContains(r, "zablokowane")  # bez dobrego hasła nie zdradzamy stanu konta
+
+        admin.post(reverse("admin:auth_user_changelist"), {"action": "unblock", "_selected_action": [self.alice.pk]})
+        self.alice.refresh_from_db()
+        self.assertTrue(self.alice.is_active)
+        self.assertTrue(self.events(SecurityEvent.Kind.USER_UNBLOCKED).exists())
+
+    def test_admin_session_actions(self):
+        from .models import UserSession
+
+        victim = self.login()
+        admin = self.login(self.root)
+        tracked = UserSession.objects.get(user=self.alice)
+        admin.post(reverse("admin:fruits_usersession_changelist"), {"action": "terminate", "_selected_action": [tracked.pk]})
+        self.assertNotContains(victim.get(reverse("home")), "Wyloguj")
+        victim = self.login()
+        admin.post(reverse("admin:auth_user_changelist"), {"action": "logout_everywhere", "_selected_action": [self.alice.pk]})
+        self.assertNotContains(victim.get(reverse("home")), "Wyloguj")
+
+
+class SecurityAdminTests(SecurityTestCase):
+    def setUp(self):
+        super().setUp()
+        self.admin = self.client_class(HTTP_USER_AGENT="Firefox")
+        self.admin.post(reverse("login"), {"username": "root", "password": PW})
+
+    def test_security_pages_render_for_staff_only(self):
+        from . import audit
+        from .models import IPBlock
+
+        audit.log_event(audit.Kind.WAF_BLOCK, None, regula="XSS-01")
+        IPBlock.objects.create(network="192.0.2.0/24", reason="test")
+        pages = [reverse("security_dashboard"), reverse("request_inspector"), reverse("admin:index"),
+                 reverse("admin:fruits_securityevent_changelist"), reverse("admin:fruits_usersession_changelist") + "?stan=aktywne",
+                 reverse("admin:fruits_usersession_changelist") + "?stan=zakonczone",
+                 reverse("admin:fruits_ipblock_changelist"), reverse("admin:fruits_ipblock_add"),
+                 reverse("admin:auth_user_changelist"), reverse("admin:auth_user_change", args=[self.alice.pk]),
+                 reverse("admin:admin_logentry_changelist")]
+        for url in pages:
+            self.assertEqual(self.admin.get(url).status_code, 200, url)
+        self.assertContains(self.admin.get(reverse("admin:index")), "Bezpieczeństwo")
+        self.client.force_login(self.alice)
+        self.assertEqual(self.client.get(reverse("security_dashboard")).status_code, 302)
+
+    def test_request_inspector_shows_request_without_secrets(self):
+        r = self.admin.get(reverse("request_inspector"), HTTP_X_FORWARDED_FOR="198.51.100.1, 203.0.113.5")
+        html = r.content.decode()
+        self.assertIn("Firefox", html)
+        self.assertIn("198.51.100.1, 203.0.113.5", html)
+        self.assertIn("sessionid=•••", html)
+        self.assertNotIn(self.admin.session.session_key, html)
+
+    def test_dashboard_blocks_ip_but_not_own(self):
+        from .models import IPBlock, SecurityEvent
+
+        self.admin.post(reverse("security_dashboard"), {"ip": "203.0.113.9"})
+        self.assertTrue(IPBlock.objects.filter(network="203.0.113.9/32", automatic=False, created_by=self.root).exists())
+        self.admin.post(reverse("security_dashboard"), {"ip": "203.0.113.9"})  # już jest
+        self.admin.post(reverse("security_dashboard"), {"ip": "127.0.0.1"})
+        self.admin.post(reverse("security_dashboard"), {"ip": "nie-ip"})
+        self.assertEqual(IPBlock.objects.count(), 1)
+        self.assertEqual(self.events(SecurityEvent.Kind.IP_BLOCKED).count(), 1)
+
+    def test_admin_cannot_block_own_address_and_unblock_is_logged(self):
+        from .models import IPBlock, SecurityEvent
+
+        self.admin.post(reverse("admin:fruits_ipblock_add"), {"network": "127.0.0.0/8", "reason": "x", "expires_at_0": "", "expires_at_1": ""})
+        self.assertFalse(IPBlock.objects.exists())
+        self.admin.post(reverse("admin:fruits_ipblock_add"), {"network": "192.0.2.1", "reason": "x", "expires_at_0": "", "expires_at_1": ""})
+        block = IPBlock.objects.get()
+        self.assertEqual(block.created_by, self.root)
+        self.admin.post(reverse("admin:fruits_ipblock_delete", args=[block.pk]), {"post": "yes"})
+        self.assertFalse(IPBlock.objects.exists())
+        self.assertTrue(self.events(SecurityEvent.Kind.IP_UNBLOCKED).exists())
+        IPBlock.objects.create(network="192.0.2.2")
+        self.admin.post(reverse("admin:fruits_ipblock_changelist"),
+                        {"action": "delete_selected", "_selected_action": [IPBlock.objects.get().pk], "post": "yes"})
+        self.assertEqual(self.events(SecurityEvent.Kind.IP_UNBLOCKED).count(), 2)
+
+    def test_event_actions_block_ips_and_users(self):
+        from django.test import RequestFactory
+
+        from . import audit
+        from .models import IPBlock, SecurityEvent
+
+        req = RequestFactory().get("/", REMOTE_ADDR="203.0.113.50")
+        audit.log_event(audit.Kind.LOGIN_FAILED, req, user=self.alice)
+        audit.log_event(audit.Kind.LOGIN_FAILED, None, username="root")
+        ids = list(SecurityEvent.objects.values_list("pk", flat=True))
+        self.admin.post(reverse("admin:fruits_securityevent_changelist"), {"action": "block_ips", "_selected_action": ids})
+        self.assertTrue(IPBlock.objects.filter(network="203.0.113.50/32").exists())
+        self.admin.post(reverse("admin:fruits_securityevent_changelist"), {"action": "block_users", "_selected_action": ids})
+        self.assertFalse(User.objects.get(pk=self.alice.pk).is_active)
+
+    def test_user_form_toggle_logs_block(self):
+        from .models import SecurityEvent
+
+        url = reverse("admin:auth_user_change", args=[self.alice.pk])
+        data = {"username": "alice", "email": "alice@example.com", "date_joined_0": "2026-01-01", "date_joined_1": "10:00:00",
+                "is_active": "", "initial-date_joined_0": "2026-01-01", "initial-date_joined_1": "10:00:00"}
+        r = self.admin.post(url, data)
+        self.assertEqual(r.status_code, 302, r.content.decode()[:2000] if r.status_code != 302 else "")
+        self.assertTrue(self.events(SecurityEvent.Kind.USER_BLOCKED).exists())
+        data["is_active"] = "on"
+        self.admin.post(url, data)
+        self.assertTrue(self.events(SecurityEvent.Kind.USER_UNBLOCKED).exists())

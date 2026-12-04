@@ -147,7 +147,8 @@ Subskrypcja Azure for Students często nie ma wolnych serwerów PostgreSQL w Pol
 - Baza ma publiczny adres z regułą „dostęp tylko z usług Azure” + TLS + losowe 32-znakowe hasło. Wersja docelowa:
   środowisko Container Apps w sieci wirtualnej (VNet) i baza z dostępem prywatnym (jak w L3).
 - Kontener `media` pozwala czytać pojedyncze pliki po adresie (zdjęcia owoców są publiczne), ale nie listować zawartości.
-- Brak WAF (Azure Front Door / Application Gateway WAF to ok. 35+ USD/mies.). Zamiast niego limit żądań w aplikacji
-  (`fruits/ratelimit.py`): ogólny 600 żądań/min na IP (pamięć procesu) i limity formularzy we wspólnym cache
-  w PostgreSQL (logowanie 10/5 min na konto, reset hasła i ponowne wysłanie linku potwierdzającego 3/h na adres e-mail itd.). Adres klienta = ostatni wpis
-  `X-Forwarded-For` dopisany przez ingress. Wyłączenie awaryjne: zmienna `DJANGO_RATELIMIT=0`.
+- Zarządzany WAF (Azure Front Door / Application Gateway, od ok. 35 USD/mies.) nie jest wdrożony. Zamiast niego zapora
+  aplikacji (WAF w kodzie, `fruits/firewall.py`), limity żądań wspólne dla wszystkich instancji z automatycznymi
+  blokadami IP (`fruits/ratelimit.py`) i blokady IP w ingressie (`deploy/azure/8-ochrona.ps1`). Szczegóły, nagłówki
+  bezpieczeństwa, dziennik zdarzeń i monitoring sesji: [L7-bezpieczenstwo.md](L7-bezpieczenstwo.md).
+  Adres klienta = ostatni wpis `X-Forwarded-For` dopisany przez ingress. Wyłączenie awaryjne: `DJANGO_RATELIMIT=0`, `DJANGO_WAF=detect`.

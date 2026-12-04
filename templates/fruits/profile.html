@@ -3,6 +3,7 @@
 {% block content %}
 <h1>👤 {{ profile_user.username }} {% if profile_user.is_staff %}<span class="pill admin">admin</span>{% endif %}</h1>
 <p class="muted">Dołączył(a): {{ profile_user.date_joined|date:"j E Y" }} · ocen: {{ ratings|length }} · komentarzy: {{ num_comments }}</p>
+{% if profile_user == user %}<p><a href="{% url 'account_security' %}">🔒 Bezpieczeństwo konta – sesje i ostatnie logowania</a></p>{% endif %}
 
 <h2>Ranking według {{ profile_user.username }}</h2>
 <ol class="ranking">

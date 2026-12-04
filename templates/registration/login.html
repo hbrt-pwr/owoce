@@ -6,6 +6,8 @@
   {% if form.unconfirmed %}
     <div class="msg msg-error">Konto nie jest jeszcze aktywne – kliknij link z e-maila potwierdzającego
       (sprawdź też spam) albo <a href="{% url 'resend_confirmation' %}">wyślij link ponownie</a>.</div>
+  {% elif form.blocked %}
+    <div class="msg msg-error">To konto zostało zablokowane przez administratora.</div>
   {% elif form.errors %}<div class="msg msg-error">Nieprawidłowa nazwa użytkownika lub hasło.</div>{% endif %}
   <form method="post">
     {% csrf_token %}

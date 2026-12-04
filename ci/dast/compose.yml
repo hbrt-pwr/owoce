@@ -20,6 +20,11 @@ services:
       DJANGO_CSRF_TRUSTED_ORIGINS: https://web:8000
       DATABASE_URL: postgres://postgres@db:5432/owoce
       DJANGO_RATELIMIT: "0" # limit żądań zasłoniłby skan odpowiedziami 429
+      # WAF tylko zapisuje wykrycia (tryb obserwacji) – inaczej skan sprawdzałby zaporę, a nie samą aplikację,
+      # i po kilkunastu atakach zablokowałby adres skanera.
+      DJANGO_WAF: detect
+      # ZAP zmienia nagłówek User-Agent (to też wektor ataku) – przypięcie sesji do przeglądarki wylogowałoby skaner.
+      DJANGO_SESSION_BIND_UA: "0"
       GUNICORN_WORKERS: "4"
     depends_on:
       db:

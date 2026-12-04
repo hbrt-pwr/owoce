@@ -4,7 +4,7 @@
   <small class="muted">{{ c.created_at|date:"j E Y, H:i" }}</small>
   {% if user == c.user or user.is_staff %}
     <form method="post" action="{% url 'delete_comment' c.pk %}" class="inline">{% csrf_token %}
-      <button class="link danger" onclick="return confirm('Usunąć komentarz?')">usuń</button>
+      <button class="link danger" data-confirm="Usunąć komentarz?">usuń</button>
     </form>
   {% endif %}
 </div>

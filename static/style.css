@@ -90,3 +90,6 @@ details summary { cursor: pointer; color: #b22222; font-size: .9rem; margin-top:
   .ranking li { grid-template-columns: 30px 52px 1fr 50px; }
   .ranking .verdict { grid-column: 3 / 5; }
 }
+.msg-warning { background: #fff3cd; }
+.table { width: 100%; border-collapse: collapse; margin: 8px 0 14px; background: #fff; }
+.table th, .table td { border-bottom: 1px solid #eee; padding: 6px 8px; text-align: left; font-size: .92rem; }
