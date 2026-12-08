@@ -33,25 +33,31 @@ from .netutil import client_ip  # noqa: F401 – dawny import z tego modułu
 
 log = logging.getLogger(__name__)
 
+# Limity ustawia się zmiennymi środowiskowymi DJANGO_RATELIMIT_* (config/settings.py, docs/L7-bezpieczenstwo.md);
+# proces czyta je raz przy starcie. Zmiana w Azure tworzy nową rewizję kontenera, bez zmiany kodu i bez PR.
+
 # (limit, okno w sekundach) dla wszystkich żądań z jednego IP
-GLOBAL_LIMIT = (600, 60)
+GLOBAL_LIMIT = settings.RATELIMIT_GLOBAL
 SYNC_EVERY = 10  # co ile żądań proces dosyła swój licznik do wspólnej bazy
-BAN_AFTER = 3  # tyle okien z przekroczonym limitem w ciągu STRIKE_WINDOW → blokada IP
+BAN_AFTER = settings.RATELIMIT_BAN_AFTER  # tyle okien z przekroczonym limitem w ciągu STRIKE_WINDOW → blokada IP
 STRIKE_WINDOW = 600
+
+_LOGIN = [(*settings.RATELIMIT_LOGIN_IP, "ip"), (*settings.RATELIMIT_LOGIN_USER, "ip+username")]
+_RESET = [(*settings.RATELIMIT_RESET_IP, "ip"), (*settings.RATELIMIT_RESET_EMAIL, "email")]
 
 # Wysyłanie formularzy (POST), wg nazwy widoku: lista (limit, okno w s, z czego klucz)
 POST_LIMITS = {
-    "login": [(50, 300, "ip"), (10, 300, "ip+username")],
-    "admin:login": [(50, 300, "ip"), (10, 300, "ip+username")],
-    "signup": [(20, 3600, "ip")],
-    "resend_confirmation": [(10, 3600, "ip"), (3, 3600, "email")],  # jak reset hasła
+    "login": _LOGIN,
+    "admin:login": _LOGIN,
+    "signup": [(*settings.RATELIMIT_SIGNUP, "ip")],
+    "resend_confirmation": _RESET,  # jak reset hasła
     "confirm_email": [(30, 300, "ip")],
-    "password_reset": [(10, 3600, "ip"), (3, 3600, "email")],  # bez zasypywania czyjejś skrzynki mailami
+    "password_reset": _RESET,  # bez zasypywania czyjejś skrzynki mailami
     "password_reset_confirm": [(30, 300, "ip")],
     "password_check": [(300, 60, "ip")],  # lista wymogów hasła sprawdza się w trakcie pisania
     "csp_report": [(30, 60, "ip")],
 }
-DEFAULT_POST_LIMIT = [(60, 60, "ip+user")]  # oceny, komentarze, usuwanie itd.
+DEFAULT_POST_LIMIT = [(*settings.RATELIMIT_POST, "ip+user")]  # oceny, komentarze, usuwanie itd.
 
 _last_cleanup = [0.0]
 

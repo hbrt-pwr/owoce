@@ -106,6 +106,33 @@ RATELIMIT_ENABLED = os.environ.get("DJANGO_RATELIMIT", "1") == "1"
 # Automatyczna blokada IP po wielokrotnym przekroczeniu limitu żądań (s).
 RATELIMIT_BAN_SECONDS = int(os.environ.get("DJANGO_RATELIMIT_BAN_SECONDS", "900"))
 
+
+def _rate_env(name, default):
+    """Limit „liczba/sekundy” ze zmiennej środowiskowej, np. DJANGO_RATELIMIT_GLOBAL=600/60 → (600, 60)."""
+    raw = os.environ.get(name, "").strip() or default
+    try:
+        count, seconds = (int(part) for part in raw.split("/"))
+    except ValueError:
+        raise ImproperlyConfigured(f"{name} musi mieć postać liczba/sekundy, np. {default} (jest: {raw!r}).") from None
+    if count < 1 or seconds < 1:
+        raise ImproperlyConfigured(f"{name}: liczba i sekundy muszą być większe od zera (jest: {raw!r}).")
+    return count, seconds
+
+
+# Limity żądań (fruits/ratelimit.py) – można je zmienić w Azure bez nowego wydania: zmiana zmiennej środowiskowej
+# tworzy nową rewizję kontenera, a wdrożenie z CI/CD podmienia tylko obraz i zmiennych nie rusza.
+RATELIMIT_GLOBAL = _rate_env("DJANGO_RATELIMIT_GLOBAL", "600/60")  # wszystkie żądania z jednego IP
+RATELIMIT_LOGIN_IP = _rate_env("DJANGO_RATELIMIT_LOGIN_IP", "50/300")  # próby logowania z jednego IP
+RATELIMIT_LOGIN_USER = _rate_env("DJANGO_RATELIMIT_LOGIN_USER", "10/300")  # …z jednego IP na jedną nazwę konta
+RATELIMIT_SIGNUP = _rate_env("DJANGO_RATELIMIT_SIGNUP", "20/3600")  # rejestracje z jednego IP
+RATELIMIT_RESET_IP = _rate_env("DJANGO_RATELIMIT_RESET_IP", "10/3600")  # reset hasła / ponowny mail z jednego IP
+RATELIMIT_RESET_EMAIL = _rate_env("DJANGO_RATELIMIT_RESET_EMAIL", "3/3600")  # …na jeden adres e-mail
+RATELIMIT_POST = _rate_env("DJANGO_RATELIMIT_POST", "60/60")  # pozostałe formularze: oceny, komentarze…
+# Tyle okien z przekroczonym ogólnym limitem w ciągu 10 min → automatyczna blokada IP.
+RATELIMIT_BAN_AFTER = int(os.environ.get("DJANGO_RATELIMIT_BAN_AFTER", "3"))
+if RATELIMIT_BAN_AFTER < 1:
+    raise ImproperlyConfigured("DJANGO_RATELIMIT_BAN_AFTER musi być większe od zera.")
+
 # Zapora aplikacji (WAF): block = blokuje, detect = tylko zapisuje w dzienniku, off = wyłączona.
 WAF_MODE = os.environ.get("DJANGO_WAF", "block")
 if WAF_MODE not in ("block", "detect", "off"):

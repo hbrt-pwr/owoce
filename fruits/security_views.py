@@ -141,7 +141,11 @@ def dashboard(request):
             ("Limit żądań na IP", f"{ratelimit.GLOBAL_LIMIT[0]} / {ratelimit.GLOBAL_LIMIT[1]} s (wspólny dla wszystkich instancji)"
              if settings.RATELIMIT_ENABLED else "wyłączony"),
             ("Blokada po przekroczeniach limitu", f"{ratelimit.BAN_AFTER}× w 10 min albo 2× limit → {settings.RATELIMIT_BAN_SECONDS // 60} min"),
-            ("Logowanie", "50 prób / 5 min na IP, 10 / 5 min na IP + nazwę"),
+            ("Logowanie", "{} prób / {} s na IP, {} / {} s na IP + nazwę konta".format(
+                *settings.RATELIMIT_LOGIN_IP, *settings.RATELIMIT_LOGIN_USER)),
+            ("Rejestracja i reset hasła", "rejestracja {} / {} s na IP; reset {} / {} s na IP, {} / {} s na e-mail".format(
+                *settings.RATELIMIT_SIGNUP, *settings.RATELIMIT_RESET_IP, *settings.RATELIMIT_RESET_EMAIL)),
+            ("Pozostałe formularze", "{} / {} s na konto (niezalogowany: na IP)".format(*settings.RATELIMIT_POST)),
             ("Bezczynność sesji", f"admin {settings.SESSION_IDLE_TIMEOUT_STAFF // 60} min, użytkownik "
                                   f"{settings.SESSION_IDLE_TIMEOUT // 3600} h"),
             ("Sesja przypięta do przeglądarki", "tak" if settings.SESSION_BIND_USER_AGENT else "nie"),

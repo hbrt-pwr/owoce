@@ -472,6 +472,40 @@ class RateLimitTests(TestCase):
                 self.assertEqual(self.client.get(reverse("home")).status_code, 200)
             self.assertEqual(self.client.post(reverse("password_check"), {"password": "x"}).status_code, 200)
 
+    def _settings_in_subprocess(self, extra_env, code):
+        env = {**os.environ, **extra_env, "DJANGO_SETTINGS_MODULE": "config.settings"}
+        project_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        code = "import django; django.setup(); " + code
+        return subprocess.run([sys.executable, "-c", code], env=env, cwd=project_dir, capture_output=True, text=True)
+
+    def test_limits_come_from_environment(self):
+        # limity zmienia się zmienną środowiskową (np. w Azure), bez zmiany kodu
+        out = self._settings_in_subprocess(
+            {"DJANGO_RATELIMIT_GLOBAL": "5/30", "DJANGO_RATELIMIT_LOGIN_USER": "2/60", "DJANGO_RATELIMIT_POST": "7/10",
+             "DJANGO_RATELIMIT_RESET_EMAIL": "1/600", "DJANGO_RATELIMIT_BAN_AFTER": "2"},
+            "from fruits import ratelimit as r; "
+            "print(r.GLOBAL_LIMIT, r.POST_LIMITS['login'], r.POST_LIMITS['password_reset'], r.DEFAULT_POST_LIMIT, r.BAN_AFTER)",
+        )
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(out.stdout.strip(), "(5, 30) [(50, 300, 'ip'), (2, 60, 'ip+username')] "
+                                             "[(10, 3600, 'ip'), (1, 600, 'email')] [(7, 10, 'ip+user')] 2")
+
+    def test_default_limits_without_environment(self):
+        from . import ratelimit
+
+        names = [n for n in os.environ if n.startswith("DJANGO_RATELIMIT_") and n != "DJANGO_RATELIMIT_BAN_SECONDS"]
+        self.assertEqual(names, [], "testy zakładają domyślne limity")
+        self.assertEqual(ratelimit.GLOBAL_LIMIT, (600, 60))
+        self.assertEqual(ratelimit.POST_LIMITS["login"], [(50, 300, "ip"), (10, 300, "ip+username")])
+        self.assertEqual(ratelimit.DEFAULT_POST_LIMIT, [(60, 60, "ip+user")])
+
+    def test_invalid_limit_stops_startup(self):
+        # literówka w zmiennej ma zatrzymać start z czytelnym błędem, a nie po cichu wyłączyć limit
+        for value in ("600", "abc/60", "0/60", "10/0", "1/2/3"):
+            out = self._settings_in_subprocess({"DJANGO_RATELIMIT_GLOBAL": value}, "")
+            self.assertNotEqual(out.returncode, 0, value)
+            self.assertIn("DJANGO_RATELIMIT_GLOBAL", out.stderr, value)
+
 
 class CloudReadinessTests(TestCase):
     """Elementy potrzebne do działania za load balancerem (L3)."""
