@@ -103,6 +103,12 @@ DATABASES = {
 # są w bazie (model RateCounter), więc obowiązują łącznie na wszystkich instancjach za load balancerem.
 CACHES = {"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}}
 RATELIMIT_ENABLED = os.environ.get("DJANGO_RATELIMIT", "1") == "1"
+# Ogólny limit żądań na IP (fruits/ratelimit.py): RATELIMIT_GLOBAL żądań w oknie RATELIMIT_GLOBAL_WINDOW sekund.
+# Zmiana w Azure bez nowej wersji: az containerapp update ... --set-env-vars DJANGO_RATELIMIT_GLOBAL=100
+RATELIMIT_GLOBAL = int(os.environ.get("DJANGO_RATELIMIT_GLOBAL", "600"))
+RATELIMIT_GLOBAL_WINDOW = int(os.environ.get("DJANGO_RATELIMIT_GLOBAL_WINDOW", "60"))
+if RATELIMIT_GLOBAL < 1 or RATELIMIT_GLOBAL_WINDOW < 1:
+    raise ImproperlyConfigured("DJANGO_RATELIMIT_GLOBAL i DJANGO_RATELIMIT_GLOBAL_WINDOW muszą być liczbami dodatnimi.")
 # Automatyczna blokada IP po wielokrotnym przekroczeniu limitu żądań (s).
 RATELIMIT_BAN_SECONDS = int(os.environ.get("DJANGO_RATELIMIT_BAN_SECONDS", "900"))
 

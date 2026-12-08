@@ -33,8 +33,10 @@ from .netutil import client_ip  # noqa: F401 – dawny import z tego modułu
 
 log = logging.getLogger(__name__)
 
-# (limit, okno w sekundach) dla wszystkich żądań z jednego IP
-GLOBAL_LIMIT = (600, 60)
+# (limit, okno w sekundach) dla wszystkich żądań z jednego IP. None = wartości z ustawień, czyli ze zmiennych
+# DJANGO_RATELIMIT_GLOBAL / DJANGO_RATELIMIT_GLOBAL_WINDOW (domyślnie 600 / 60 s) – zmiana limitu nie wymaga
+# nowej wersji kodu. Testy podmieniają tu krotkę.
+GLOBAL_LIMIT = None
 SYNC_EVERY = 10  # co ile żądań proces dosyła swój licznik do wspólnej bazy
 BAN_AFTER = 3  # tyle okien z przekroczonym limitem w ciągu STRIKE_WINDOW → blokada IP
 STRIKE_WINDOW = 600
@@ -54,6 +56,13 @@ POST_LIMITS = {
 DEFAULT_POST_LIMIT = [(60, 60, "ip+user")]  # oceny, komentarze, usuwanie itd.
 
 _last_cleanup = [0.0]
+
+
+def global_limit():
+    """(limit, okno w sekundach) ogólnego limitu żądań na IP."""
+    if GLOBAL_LIMIT is not None:
+        return GLOBAL_LIMIT
+    return getattr(settings, "RATELIMIT_GLOBAL", 600), getattr(settings, "RATELIMIT_GLOBAL_WINDOW", 60)
 
 
 def _digest(value):
@@ -177,7 +186,7 @@ class RateLimitMiddleware:
     def __call__(self, request):
         if getattr(settings, "RATELIMIT_ENABLED", True):
             ip = client_ip(request)
-            limit, window = GLOBAL_LIMIT
+            limit, window = global_limit()
             try:
                 estimate, total = _global.hit(ip, limit, window)
                 if total is not None and total > limit:

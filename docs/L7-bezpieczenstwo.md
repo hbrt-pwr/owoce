@@ -110,7 +110,11 @@ ten próg w trakcie ataku. Przekroczenie nie miało też żadnych skutków poza 
 Teraz:
 - liczniki są **wspólne dla wszystkich procesów i instancji** (tabela `RateCounter`, atomowe `UPDATE count = count + n`);
 - ogólny limit **600 żądań/min na IP** – proces dosyła licznik paczkami co 10 żądań (i zawsze tuż przed progiem), więc
-  baza dostaje ~10× mniej zapisów, a decyzja jest dokładna;
+  baza dostaje ~10× mniej zapisów, a decyzja jest dokładna. Limit i okno ustawia się zmiennymi
+  `DJANGO_RATELIMIT_GLOBAL` i `DJANGO_RATELIMIT_GLOBAL_WINDOW` – zaostrzenie nie wymaga nowej wersji kodu, np.
+  `az containerapp update -g rg-owoce -n owoce --set-env-vars DJANGO_RATELIMIT_GLOBAL=100` (nowa rewizja w ~1 min;
+  dev osobno, `-n owoce-dev`). Uwaga: limit jest na adres IP (wiele osób za NAT dzieli go), a eskalacja liczy się od
+  niego (2× limit w oknie → blokada);
 - limity formularzy: logowanie 50/5 min na IP i 10/5 min na IP+login, rejestracja 20/h, reset hasła 10/h na IP i 3/h na
   e-mail, pozostałe POST-y 60/min;
 - **eskalacja**: 2× limit w jednej minucie albo przekroczenie w 3 minutach w ciągu 10 min → **automatyczna blokada IP
@@ -176,6 +180,7 @@ wgrywanych zdjęć, odrzucanie bajtu NUL, aplikacja w kontenerze bez roota.
 | `DJANGO_WAF` | `block` | `block` / `detect` / `off` |
 | `DJANGO_WAF_BAN_THRESHOLD`, `DJANGO_WAF_BAN_SECONDS` | `20`, `3600` | po ilu blokadach WAF w 10 min i na ile sekund blokować IP |
 | `DJANGO_RATELIMIT` | `1` | `0` wyłącza limity (awaryjnie) |
+| `DJANGO_RATELIMIT_GLOBAL`, `DJANGO_RATELIMIT_GLOBAL_WINDOW` | `600`, `60` | ogólny limit żądań na IP i długość okna (s) |
 | `DJANGO_RATELIMIT_BAN_SECONDS` | `900` | blokada po zalewie żądań |
 | `DJANGO_SESSION_IDLE`, `DJANGO_SESSION_IDLE_STAFF` | 3 dni, 30 min | wygaszanie sesji po bezczynności |
 | `DJANGO_SESSION_BIND_UA` | `1` | przypięcie sesji do przeglądarki |

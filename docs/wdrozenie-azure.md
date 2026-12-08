@@ -152,3 +152,4 @@ Subskrypcja Azure for Students często nie ma wolnych serwerów PostgreSQL w Pol
   blokadami IP (`fruits/ratelimit.py`) i blokady IP w ingressie (`deploy/azure/8-ochrona.ps1`). Szczegóły, nagłówki
   bezpieczeństwa, dziennik zdarzeń i monitoring sesji: [L7-bezpieczenstwo.md](L7-bezpieczenstwo.md).
   Adres klienta = ostatni wpis `X-Forwarded-For` dopisany przez ingress. Wyłączenie awaryjne: `DJANGO_RATELIMIT=0`, `DJANGO_WAF=detect`.
+  Ogólny limit na IP (domyślnie 600 / 60 s) zmienia się zmiennymi `DJANGO_RATELIMIT_GLOBAL` i `DJANGO_RATELIMIT_GLOBAL_WINDOW`.

@@ -778,6 +778,24 @@ class AntiDdosTests(SecurityTestCase):
         self.assertEqual(shared_add("x", 4, 60), 7)
         self.assertEqual(shared_add("y", 1, 60), 1)
 
+    def test_global_limit_from_settings(self):
+        """Limit ogólny bierze się ze zmiennych DJANGO_RATELIMIT_GLOBAL / _WINDOW – zmiana bez nowej wersji kodu."""
+        from unittest import mock
+
+        from django.conf import settings
+
+        from . import ratelimit
+
+        self.assertEqual(ratelimit.global_limit(), (settings.RATELIMIT_GLOBAL, settings.RATELIMIT_GLOBAL_WINDOW))
+        with override_settings(RATELIMIT_GLOBAL=4, RATELIMIT_GLOBAL_WINDOW=30), \
+                mock.patch("time.time", return_value=1_800_000_010):
+            self.assertEqual(ratelimit.global_limit(), (4, 30))
+            codes = [self.client.get(reverse("how_we_rate")).status_code for _ in range(4)]
+            r = self.client.get(reverse("how_we_rate"))
+        self.assertEqual(codes, [200] * 4)
+        self.assertEqual(r.status_code, 429)
+        self.assertEqual(r["Retry-After"], "20")  # okno 30 s, zegar 10 s po początku okna
+
 
 class AuditLogTests(SecurityTestCase):
     def test_login_logout_and_failed_login_are_logged(self):

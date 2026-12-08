@@ -138,7 +138,7 @@ def dashboard(request):
             ("Tryb WAF", settings.WAF_MODE),
             ("Reguły WAF", f"{len(firewall.RULES)} (SQLi, XSS, path traversal, wstrzykiwanie poleceń, Log4Shell, skanery)"),
             ("Blokada po atakach WAF", f"{settings.WAF_BAN_THRESHOLD} zablokowanych żądań / 10 min → {settings.WAF_BAN_SECONDS // 60} min"),
-            ("Limit żądań na IP", f"{ratelimit.GLOBAL_LIMIT[0]} / {ratelimit.GLOBAL_LIMIT[1]} s (wspólny dla wszystkich instancji)"
+            ("Limit żądań na IP", "{} / {} s (wspólny dla wszystkich instancji)".format(*ratelimit.global_limit())
              if settings.RATELIMIT_ENABLED else "wyłączony"),
             ("Blokada po przekroczeniach limitu", f"{ratelimit.BAN_AFTER}× w 10 min albo 2× limit → {settings.RATELIMIT_BAN_SECONDS // 60} min"),
             ("Logowanie", "50 prób / 5 min na IP, 10 / 5 min na IP + nazwę"),
