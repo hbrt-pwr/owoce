@@ -181,6 +181,23 @@ wgrywanych zdjęć, odrzucanie bajtu NUL, aplikacja w kontenerze bez roota.
 | `DJANGO_SESSION_BIND_UA` | `1` | przypięcie sesji do przeglądarki |
 | `DJANGO_SECURITY_LOG_DAYS` | `90` | jak długo trzymać dziennik |
 | `DJANGO_CSP_IMG_EXTRA` | – | dodatkowe źródła obrazków w CSP |
+| `DJANGO_RATELIMIT_GLOBAL` | `600/60` | wszystkie żądania z jednego IP (`liczba/sekundy`) |
+| `DJANGO_RATELIMIT_LOGIN_IP`, `DJANGO_RATELIMIT_LOGIN_USER` | `50/300`, `10/300` | próby logowania z IP oraz z IP na jedną nazwę konta |
+| `DJANGO_RATELIMIT_SIGNUP` | `20/3600` | rejestracje z jednego IP |
+| `DJANGO_RATELIMIT_RESET_IP`, `DJANGO_RATELIMIT_RESET_EMAIL` | `10/3600`, `3/3600` | reset hasła i ponowny mail z potwierdzeniem: z IP i na jeden e-mail |
+| `DJANGO_RATELIMIT_POST` | `60/60` | pozostałe formularze (oceny, komentarze…) na konto, niezalogowany – na IP |
+| `DJANGO_RATELIMIT_BAN_AFTER` | `3` | po ilu oknach z przekroczonym ogólnym limitem w 10 min blokować IP |
+
+Limity mają postać `liczba/sekundy` (np. `100/60` = 100 żądań na minutę). Zła wartość zatrzymuje start aplikacji
+z czytelnym błędem, zamiast po cichu wyłączyć limit. Panel admina → Bezpieczeństwo pokazuje aktualne wartości.
+
+**Zmiana limitu w Azure bez nowego PR** – nowa rewizja kontenera wstaje w ok. minutę, a wdrożenie z CI/CD podmienia
+tylko obraz, więc ustawione zmienne zostają:
+```powershell
+az containerapp update -g rg-owoce -n owoce --set-env-vars DJANGO_RATELIMIT_GLOBAL=60/60 DJANGO_RATELIMIT_LOGIN_USER=3/300
+```
+Powrót do wartości domyślnych: `az containerapp update -g rg-owoce -n owoce --remove-env-vars DJANGO_RATELIMIT_GLOBAL DJANGO_RATELIMIT_LOGIN_USER`.
+To samo da się zrobić w portalu: aplikacja `owoce` → Containers → Edit and deploy → kontener → Environment variables.
 
 ## 4. Pokaz na zajęciach
 

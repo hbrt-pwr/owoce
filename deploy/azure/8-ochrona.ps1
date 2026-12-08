@@ -59,8 +59,8 @@ Write-Host "instancje: min $Min, max $Max"
 Write-Host ""
 Write-Host "== Ochrona w aplikacji (zmienne środowiskowe)"
 $EnvVars = Get-AzValue containerapp show -g $Rg -n $AppName --query "properties.template.containers[0].env[].name"
-foreach ($Var in "DJANGO_WAF", "DJANGO_RATELIMIT", "DJANGO_HSTS_SECONDS", "DJANGO_SESSION_IDLE_STAFF") {
-    if ($EnvVars -match $Var) { Write-Host "$Var ustawiona jawnie" } else { Write-Host "$Var – wartość domyślna z settings.py" }
+foreach ($Var in "DJANGO_WAF", "DJANGO_RATELIMIT", "DJANGO_RATELIMIT_GLOBAL", "DJANGO_RATELIMIT_LOGIN_USER", "DJANGO_HSTS_SECONDS", "DJANGO_SESSION_IDLE_STAFF") {
+    if (($EnvVars -split "\r?\n") -contains $Var) { Write-Host "$Var ustawiona jawnie" } else { Write-Host "$Var – wartość domyślna z settings.py" }
 }
 
 Write-Host ""
