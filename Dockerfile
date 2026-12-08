@@ -8,6 +8,12 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
+# Poprawki bezpieczeństwa systemu (np. OpenSSL), które Debian wydał po zbudowaniu obrazu bazowego –
+# bez nich Grype w CI blokuje obraz, zanim nowa wersja python:3.12-slim pojawi się w Docker Hub.
+RUN apt-get update \
+    && apt-get upgrade -y --no-install-recommends \
+    && rm -rf /var/lib/apt/lists/*
+
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
