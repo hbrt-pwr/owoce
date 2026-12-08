@@ -1,5 +1,5 @@
 # Obraz aplikacji Owocownik – ten sam obraz uruchamia każda instancja za load balancerem.
-FROM python:3.12-slim
+FROM python:3.15-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
