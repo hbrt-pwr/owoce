@@ -1,0 +1,12 @@
+{% extends "base.html" %}
+{% block title %}Kody zapasowe{% endblock %}
+{% block content %}
+<div class="card narrow">
+  <h1>Kody zapasowe</h1>
+  <div class="msg msg-success">Logowanie dwuetapowe jest włączone.</div>
+  <p>Zapisz te kody w bezpiecznym miejscu (menedżer haseł, wydruk). Każdy działa <strong>jeden raz</strong>,
+    gdy nie masz przy sobie telefonu. <strong>Więcej ich nie zobaczysz</strong> – w bazie są tylko ich skróty.</p>
+  <ul class="recovery-codes">{% for code in codes %}<li><code>{{ code }}</code></li>{% endfor %}</ul>
+  <p><a class="btn" href="{{ next }}">Zapisałem(-am) kody – dalej</a></p>
+</div>
+{% endblock %}

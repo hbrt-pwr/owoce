@@ -1,0 +1,27 @@
+{% extends "base.html" %}
+{% block title %}Włącz logowanie dwuetapowe{% endblock %}
+{% block content %}
+<div class="card narrow">
+  <h1>🔐 Logowanie dwuetapowe</h1>
+  {% if required %}
+    <div class="msg msg-info">Konto z dostępem do panelu administratora musi mieć logowanie dwuetapowe.
+      Skonfiguruj je teraz – bez tego panel się nie otworzy.</div>
+  {% endif %}
+  <ol>
+    <li>Zainstaluj aplikację uwierzytelniającą (Google Authenticator, Microsoft Authenticator, Aegis…).</li>
+    <li>Zeskanuj kod QR albo wpisz klucz ręcznie.</li>
+    <li>Wpisz kod, który pokaże aplikacja.</li>
+  </ol>
+  <div class="qr">{{ qr|safe }}</div>
+  <p class="muted">Klucz do wpisania ręcznie: <code class="secret">{{ secret }}</code></p>
+  {% if error %}<div class="msg msg-error">{{ error }}</div>{% endif %}
+  <form method="post" class="stacked">
+    {% csrf_token %}
+    <p><label for="id_code">Kod z aplikacji</label>
+      <input id="id_code" name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" required autofocus></p>
+    <input type="hidden" name="next" value="{{ next }}">
+    <button>Włącz 2FA</button>
+  </form>
+  <form method="post" action="{% url 'logout' %}" class="inline">{% csrf_token %}<button class="link">Anuluj i wyloguj</button></form>
+</div>
+{% endblock %}

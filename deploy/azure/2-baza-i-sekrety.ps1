@@ -98,3 +98,5 @@ Remove-Variable PgPassword, SecretKey, DatabaseUrl, Secrets
 Write-Host ""
 Write-Host "Gotowe. Baza: $Pg.postgres.database.azure.com (dostęp tylko z usług Azure, połączenia po TLS)."
 Write-Host "Następny krok: .\deploy\azure\3-wdrozenie.ps1 (migracje bazy i sprawdzenie aplikacji)."
+Write-Host "Uwaga: aplikacja łączy się teraz kontem administratora bazy. Po wdrożeniu uruchom .\deploy\azure\9-konto-bazy.ps1,"
+Write-Host "żeby przełączyć ją na konto z prawami tylko do danych (także po każdym ponownym uruchomieniu tego kroku)."

@@ -4,7 +4,7 @@ from django.contrib.auth.signals import user_logged_in, user_logged_out, user_lo
 from django.db.models.signals import post_delete, post_save
 from django.dispatch import receiver
 
-from . import audit, firewall, sessions
+from . import audit, firewall, sessions, twofactor
 from .models import IPBlock
 
 
@@ -13,6 +13,7 @@ def on_login(sender, request, user, **kwargs):
     if request is None:
         return
     sessions.start_tracking(request, user)
+    twofactor.on_login(request, user)
     audit.log_event(audit.Kind.LOGIN, request, user=user)
 
 

@@ -3,7 +3,7 @@ from smtplib import SMTPException
 
 from django.conf import settings
 from django.contrib import messages
-from django.contrib.auth import login, password_validation
+from django.contrib.auth import login
 from django.contrib.auth.decorators import login_required
 from django.contrib.auth.models import User
 from django.core.exceptions import PermissionDenied, ValidationError
@@ -18,6 +18,7 @@ from django.views.decorators.http import require_POST
 from . import accounts, audit
 from .forms import CommentForm, RatingForm, ResendConfirmationForm, SignUpForm
 from .models import CRITERIA, VERDICTS, Category, Comment, EmailConfirmation, Fruit, Rating, tier_for, verdict_for
+from .templatetags.fruit_extras import live_validators
 
 log = logging.getLogger(__name__)
 
@@ -244,7 +245,7 @@ def password_check(request):
     password = request.POST.get("password", "")
     user = User(username=request.POST.get("username", ""), email=request.POST.get("email", ""))
     ok = []
-    for validator in password_validation.get_default_password_validators():
+    for validator in live_validators():  # ta sama lista i kolejność co w templatetags (bez sprawdzania wycieków)
         try:
             validator.validate(password, user)
         except ValidationError:

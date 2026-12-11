@@ -10,20 +10,22 @@ from django.contrib.auth.decorators import login_required
 from django.db.models import Count, Q
 from django.http import HttpResponse
 from django.shortcuts import redirect, render
+from django.urls import reverse
 from django.utils import timezone
+from django.utils.http import url_has_allowed_host_and_scheme
 from django.views.csrf import csrf_failure as default_csrf_failure
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_POST
 
-from . import audit, firewall, ratelimit, sessions
-from .models import IPBlock, SecurityEvent, UserSession
+from . import audit, dbaccess, firewall, ratelimit, sessions, twofactor
+from .models import IPBlock, SecurityEvent, TwoFactorDevice, UserSession
 from .netutil import client_ip, valid_ip
 
 Kind = SecurityEvent.Kind
 
 # Zdarzenia świadczące o ataku – do zestawienia „najaktywniejsze adresy”.
 ATTACK_KINDS = [Kind.LOGIN_FAILED, Kind.WAF_BLOCK, Kind.WAF_DETECT, Kind.RATE_LIMITED, Kind.CSRF_FAILURE,
-                Kind.BLOCKED_IP_REQUEST, Kind.SESSION_SUSPICIOUS]
+                Kind.BLOCKED_IP_REQUEST, Kind.SESSION_SUSPICIOUS, Kind.TWO_FA_FAILED]
 REDACTED_HEADERS = {"HTTP_COOKIE", "HTTP_AUTHORIZATION", "HTTP_X_CSRFTOKEN"}
 
 
@@ -39,13 +41,102 @@ def account_security(request):
         return redirect("account_security")
     active = [s for s in UserSession.objects.filter(user=request.user, ended_at__isnull=True) if s.is_active]
     events = SecurityEvent.objects.filter(user=request.user)[:30]
+    device = TwoFactorDevice.objects.filter(user=request.user, confirmed=True).first()
     return render(request, "fruits/account_security.html", {
+        "two_factor": device,
+        "two_factor_required": twofactor.required_for(request.user),
         "active_sessions": active,
         "current_key": request.session.session_key,
         "events": events,
         "failed_logins": SecurityEvent.objects.filter(
             user=request.user, kind=Kind.LOGIN_FAILED, created_at__gte=timezone.now() - timedelta(days=30)).count(),
     })
+
+
+# --- logowanie dwuetapowe (fruits/twofactor.py) ---
+def _next_url(request):
+    url = request.POST.get("next") or request.GET.get("next") or ""
+    if url_has_allowed_host_and_scheme(url, allowed_hosts={request.get_host()}, require_https=request.is_secure()):
+        return url
+    return reverse("admin:index") if request.user.is_staff else reverse("home")
+
+
+@login_required
+def two_factor_verify(request):
+    """Drugi krok logowania: kod z aplikacji albo kod zapasowy."""
+    if twofactor.is_verified(request):
+        return redirect(_next_url(request))
+    device = twofactor.confirmed_device(request.user)
+    if device is None:
+        return redirect("two_factor_setup")
+    error = None
+    if request.method == "POST":
+        code = request.POST.get("code", "").strip()
+        if twofactor.use_code(device, code):
+            twofactor.mark_verified(request, request.user)
+            audit.log_event(Kind.TWO_FA_OK, request)
+            return redirect(_next_url(request))
+        if len(code.replace("-", "")) == 8 and twofactor.use_recovery_code(device, code):
+            twofactor.mark_verified(request, request.user)
+            left = len(device.recovery_codes)
+            audit.log_event(Kind.TWO_FA_RECOVERY, request, pozostalo_kodow=left)
+            messages.warning(request, f"Zalogowano kodem zapasowym. Zostało kodów: {left}. "
+                                      "Wygeneruj nowe na stronie „Bezpieczeństwo konta”.")
+            return redirect(_next_url(request))
+        response = twofactor.register_failure(request)
+        if response is not None:
+            return response
+        error = "Nieprawidłowy albo już użyty kod."
+    return render(request, "registration/two_factor_verify.html", {
+        "error": error, "next": request.POST.get("next") or request.GET.get("next", ""),
+        "attempts_left": twofactor.MAX_FAILURES - request.session.get(twofactor.FAIL_KEY, 0),
+    })
+
+
+@login_required
+def two_factor_setup(request):
+    """Włączenie 2FA: kod QR do zeskanowania, potwierdzenie pierwszym kodem, kody zapasowe pokazane raz."""
+    if twofactor.confirmed_device(request.user) is not None:
+        return redirect("two_factor_verify" if not twofactor.is_verified(request) else "account_security")
+    device, _ = TwoFactorDevice.objects.get_or_create(user=request.user, defaults={"secret": twofactor.new_secret()})
+    error = None
+    if request.method == "POST":
+        if twofactor.use_code(device, request.POST.get("code", "")):
+            twofactor.enable(request, device)
+            codes = twofactor.new_recovery_codes(device)
+            return render(request, "registration/two_factor_codes.html", {"codes": codes, "next": _next_url(request)})
+        error = "Kod się nie zgadza. Sprawdź, czy zegar w telefonie jest ustawiony automatycznie, i wpisz nowy kod."
+    uri = twofactor.provisioning_uri(request.user, device.secret)
+    return render(request, "registration/two_factor_setup.html", {
+        "qr": twofactor.qr_svg(uri), "secret": twofactor.grouped(device.secret), "error": error,
+        "required": twofactor.required_for(request.user),
+        "next": request.POST.get("next") or request.GET.get("next", ""),
+    })
+
+
+@login_required
+@require_POST
+def two_factor_manage(request):
+    """Nowe kody zapasowe albo wyłączenie 2FA (tylko konta, dla których 2FA nie jest obowiązkowe) – oba wymagają kodu."""
+    device = twofactor.confirmed_device(request.user)
+    if device is None:
+        return redirect("account_security")
+    if not twofactor.use_code(device, request.POST.get("code", "")):
+        audit.log_event(Kind.TWO_FA_FAILED, request, przy="zarządzanie 2FA")
+        messages.error(request, "Nieprawidłowy albo już użyty kod z aplikacji.")
+        return redirect("account_security")
+    if request.POST.get("action") == "disable":
+        if twofactor.required_for(request.user):
+            messages.error(request, "Konto z dostępem do panelu admina musi mieć 2FA.")
+            return redirect("account_security")
+        device.delete()
+        request.session[twofactor.NEED_KEY] = False
+        audit.log_event(Kind.TWO_FA_DISABLED, request)
+        messages.success(request, "Logowanie dwuetapowe zostało wyłączone.")
+        return redirect("account_security")
+    codes = twofactor.new_recovery_codes(device)
+    audit.log_event(Kind.TWO_FA_CODES, request)
+    return render(request, "registration/two_factor_codes.html", {"codes": codes, "next": reverse("account_security")})
 
 
 class AuditedPasswordResetView(auth_views.PasswordResetView):
@@ -151,8 +242,45 @@ def dashboard(request):
             ("Sesja przypięta do przeglądarki", "tak" if settings.SESSION_BIND_USER_AGENT else "nie"),
             ("Content-Security-Policy", settings.CONTENT_SECURITY_POLICY),
             ("Przechowywanie dziennika", f"{settings.SECURITY_LOG_RETENTION_DAYS} dni"),
+            ("Logowanie dwuetapowe (2FA)", "{}; włączone na kontach: {} z {} administratorów, {} pozostałych".format(
+                "obowiązkowe dla administratorów" if settings.TWO_FACTOR_REQUIRED_FOR_STAFF else "dobrowolne",
+                *_two_factor_counts())),
+            ("Hasła z wycieków", "odrzucane (Have I Been Pwned, k-anonimowość)" if settings.PWNED_PASSWORDS_CHECK
+             else "nie są sprawdzane"),
+            ("Konto bazy aplikacji", _db_account_text()),
         ],
     })
+
+
+def _two_factor_counts():
+    devices = TwoFactorDevice.objects.filter(confirmed=True)
+    from django.contrib.auth import get_user_model
+
+    staff = get_user_model().objects.filter(is_staff=True, is_active=True)
+    return (devices.filter(user__is_staff=True, user__is_active=True).count(), staff.count(),
+            devices.filter(user__is_staff=False).count())
+
+
+def _db_account_text():
+    try:
+        status = dbaccess.account_status()
+    except Exception:  # pragma: no cover - panel ma działać nawet przy nietypowej bazie
+        return "nie udało się sprawdzić"
+    if status["user"] is None:
+        return f"{status['vendor']} (lokalnie, bez kont)"
+    if status["limited"]:
+        return f"{status['user']} – tylko odczyt i zapis danych ✔"
+    return f"{status['user']} – za szerokie uprawnienia: {', '.join(status['problems'])} ✘"
+
+
+def security_txt(request):
+    """/.well-known/security.txt (RFC 9116): gdzie zgłaszać podatności."""
+    expires = (timezone.now() + timedelta(days=180)).replace(microsecond=0)
+    body = (f"Contact: {settings.SECURITY_CONTACT}\n"
+            f"Expires: {expires.isoformat().replace('+00:00', 'Z')}\n"
+            "Preferred-Languages: pl, en\n"
+            f"Canonical: {request.build_absolute_uri()}\n")
+    return HttpResponse(body, content_type="text/plain; charset=utf-8")
 
 
 def request_inspector(request):

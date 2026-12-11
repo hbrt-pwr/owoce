@@ -56,6 +56,10 @@ POST_LIMITS = {
     "password_reset_confirm": [(30, 300, "ip")],
     "password_check": [(300, 60, "ip")],  # lista wymogów hasła sprawdza się w trakcie pisania
     "csp_report": [(30, 60, "ip")],
+    # kod 2FA: 6 cyfr to milion możliwości – 10 prób na 5 min na konto (sesja i tak wylogowuje po 5 błędach z rzędu)
+    "two_factor_verify": [(10, 300, "ip+user")],
+    "two_factor_setup": [(10, 300, "ip+user")],
+    "two_factor_manage": [(10, 300, "ip+user")],
 }
 DEFAULT_POST_LIMIT = [(*settings.RATELIMIT_POST, "ip+user")]  # oceny, komentarze, usuwanie itd.
 

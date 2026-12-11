@@ -11,6 +11,8 @@ Stack: **Python 3.12 + Django 5.2 + Pillow (zdjęcia)**; lokalnie SQLite, w Azur
   użytkowników, monitoring sesji (wygaszanie, wykrywanie przejętego ciasteczka), blokowanie kont i adresów IP,
   zapora aplikacji (WAF), limity żądań wspólne dla wszystkich instancji z automatycznymi blokadami,
   nagłówki bezpieczeństwa (CSP, HSTS, X-Frame-Options…) i Cache-Control. Panel: **Admin → 🔒 Bezpieczeństwo**.
+- Hardening ([docs/hardening.md](docs/hardening.md)): logowanie dwuetapowe (TOTP, obowiązkowe dla administratorów),
+  osobne konto bazy aplikacji z prawami tylko do danych, odrzucanie haseł z wycieków (Have I Been Pwned), security.txt.
 - Ranking owoców pogrupowany jak na applerankings: *Najlepsze* (70+), *Przeciętne* (40–69), *Owocowe piekło* (<40), *Jeszcze nieocenione*.
 - Wyszukiwarka, filtr kategorii, menu „Wybierz owoc”.
 - Ocena owocu (tylko dla zalogowanych): 4 kryteria 0–10 (smak 40%, tekstura 25%, soczystość 20%, wygląd i aromat 15%) → wynik 0–100 z werdyktem; jedna ocena na użytkownika, można ją edytować i usuwać.

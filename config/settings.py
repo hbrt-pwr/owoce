@@ -6,6 +6,7 @@ W chmurze (L3/L4) konfiguracja przychodzi ze zmiennych środowiskowych – patrz
   DATABASE_URL (PostgreSQL), AZURE_ACCOUNT_NAME / AZURE_ACCOUNT_KEY / AZURE_CONTAINER (zdjęcia).
 """
 import os
+import sys
 from pathlib import Path
 
 import dj_database_url
@@ -60,6 +61,8 @@ MIDDLEWARE = [
     "django.contrib.messages.middleware.MessageMiddleware",
     # Monitoring sesji: wygaszanie po bezczynności, wykrywanie przejętego ciasteczka (fruits/sessions.py).
     "fruits.sessions.SessionMonitorMiddleware",
+    # Logowanie dwuetapowe: sesja bez kodu z aplikacji widzi tylko drugi krok logowania (fruits/twofactor.py).
+    "fruits.twofactor.TwoFactorMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
 ]
 
@@ -152,6 +155,20 @@ AUTH_PASSWORD_VALIDATORS = [
     {"NAME": "fruits.validators.CharacterClassValidator", "OPTIONS": {"kind": "digit"}},
     {"NAME": "fruits.validators.CharacterClassValidator", "OPTIONS": {"kind": "symbol"}},
 ]
+
+# Hasła z wycieków: przy rejestracji / zmianie / resecie hasła pytamy Have I Been Pwned metodą k-anonimowości
+# (wysyłamy tylko 5 pierwszych znaków skrótu SHA-1 – samo hasło ani pełny skrót nie opuszczają serwera).
+# Przy `manage.py test` domyślnie wyłączone – testy nie korzystają z sieci.
+PWNED_PASSWORDS_CHECK = os.environ.get("DJANGO_PWNED_CHECK", "0" if sys.argv[1:2] == ["test"] else "1") == "1"
+PWNED_PASSWORDS_TIMEOUT = float(os.environ.get("DJANGO_PWNED_TIMEOUT", "3"))
+AUTH_PASSWORD_VALIDATORS.append({"NAME": "fruits.validators.PwnedPasswordValidator"})
+
+# Logowanie dwuetapowe (TOTP) – obowiązkowe dla kont z dostępem do panelu admina (fruits/twofactor.py).
+TWO_FACTOR_REQUIRED_FOR_STAFF = os.environ.get("DJANGO_2FA_STAFF", "1") == "1"
+TWO_FACTOR_ISSUER = os.environ.get("DJANGO_2FA_ISSUER", "Owocownik")
+
+# Kontakt do zgłaszania podatności (/.well-known/security.txt, RFC 9116).
+SECURITY_CONTACT = os.environ.get("DJANGO_SECURITY_CONTACT", "https://github.com/hbrt-pwr/owoce/security/advisories/new")
 
 # Sesje trzymane w bazie danych, ważne 2 tygodnie. Baza jest wspólna dla wszystkich instancji,
 # więc load balancer nie potrzebuje „sticky sessions” – każde zapytanie może trafić gdziekolwiek.
