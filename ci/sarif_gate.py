@@ -10,7 +10,13 @@ from pathlib import Path
 THRESHOLD = 7.0
 
 # Świadome wyjątki: (reguła, plik) -> uzasadnienie. Każdy wpis przechodzi recenzję w PR.
-EXCEPTIONS: dict[tuple[str, str], str] = {}
+EXCEPTIONS: dict[tuple[str, str], str] = {
+    ("py/weak-sensitive-data-hashing", "fruits/validators.py"):
+        "SHA-1 hasła to format API Have I Been Pwned (k-anonimowość: wysyłamy 5 znaków skrótu); skrót nie jest "
+        "przechowywany, hasła w bazie hashuje Django (PBKDF2) – docs/hardening.md",
+    ("py/weak-sensitive-data-hashing", "fruits/tests.py"):
+        "test odtwarza odpowiedź API Have I Been Pwned dla hasła testowego (ten sam format co fruits/validators.py)",
+}
 
 
 def findings(sarif):

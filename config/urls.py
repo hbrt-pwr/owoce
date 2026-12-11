@@ -19,11 +19,16 @@ urlpatterns = [
     path("konto/login/", LoginView.as_view(authentication_form=LoginForm), name="login"),
     # widoki konta z zapisem w dzienniku zdarzeń (fruits/security_views.py)
     path("konto/bezpieczenstwo/", security_views.account_security, name="account_security"),
+    # logowanie dwuetapowe (fruits/twofactor.py)
+    path("konto/2fa/", security_views.two_factor_verify, name="two_factor_verify"),
+    path("konto/2fa/wlacz/", security_views.two_factor_setup, name="two_factor_setup"),
+    path("konto/2fa/zarzadzaj/", security_views.two_factor_manage, name="two_factor_manage"),
     path("konto/password_reset/", security_views.AuditedPasswordResetView.as_view(), name="password_reset"),
     path("konto/reset/<uidb64>/<token>/", security_views.AuditedPasswordResetConfirmView.as_view(), name="password_reset_confirm"),
     path("konto/password_change/", security_views.AuditedPasswordChangeView.as_view(), name="password_change"),
     path("konto/", include("django.contrib.auth.urls")),
     path("bezpieczenstwo/csp-raport/", security_views.csp_report, name="csp_report"),
+    path(".well-known/security.txt", security_views.security_txt, name="security_txt"),
     path("", include("fruits.urls")),
 ]
 

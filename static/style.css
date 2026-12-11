@@ -93,3 +93,11 @@ details summary { cursor: pointer; color: #b22222; font-size: .9rem; margin-top:
 .msg-warning { background: #fff3cd; }
 .table { width: 100%; border-collapse: collapse; margin: 8px 0 14px; background: #fff; }
 .table th, .table td { border-bottom: 1px solid #eee; padding: 6px 8px; text-align: left; font-size: .92rem; }
+
+/* Logowanie dwuetapowe (2FA) */
+.msg-info { background: #e8f0fe; }
+.qr { text-align: center; margin: 10px 0; }
+.qr svg { width: 200px; height: 200px; }
+.secret { word-break: break-all; letter-spacing: .05em; }
+.recovery-codes { columns: 2; list-style: none; padding: 0; font-size: 1.05rem; }
+.recovery-codes li { margin: 4px 0; }

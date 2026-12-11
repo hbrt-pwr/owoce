@@ -1,12 +1,16 @@
 import io
 import os
+import secrets
 import subprocess
 import sys
 import tempfile
+import time
+import unittest
 
 from django.contrib.auth.models import User
 from django.core.files.uploadedfile import SimpleUploadedFile
-from django.test import TestCase, override_settings
+from django.db import connection as _connection
+from django.test import TestCase, TransactionTestCase, override_settings
 from django.urls import reverse
 from PIL import Image
 
@@ -21,6 +25,18 @@ def _confirmation_link(index=-1):
     from django.core import mail
 
     return next(line.strip() for line in mail.outbox[index].body.splitlines() if "/rejestracja/potwierdz/" in line)
+
+
+def pass_2fa(client, user):
+    """Drugi krok logowania w testach: konto dostaje aplikację uwierzytelniającą i podaje aktualny kod."""
+    from . import twofactor
+    from .models import TwoFactorDevice
+
+    device, _ = TwoFactorDevice.objects.get_or_create(user=user, defaults={"secret": twofactor.new_secret(), "confirmed": True})
+    TwoFactorDevice.objects.filter(pk=device.pk).update(confirmed=True, last_step=0)
+    code = twofactor.code_at(device.secret, int(time.time() // twofactor.STEP))
+    client.post(reverse("two_factor_verify"), {"code": code})
+    return client
 
 
 class FruitSiteTests(TestCase):
@@ -113,6 +129,7 @@ class FruitSiteTests(TestCase):
         self.assertFalse(Comment.objects.filter(pk=reply.pk).exists())
         # admin może usunąć cudzy
         self.client.login(username="szef", password=PW)
+        pass_2fa(self.client, self.admin)
         self.client.post(reverse("delete_comment", args=[parent.pk]))
         self.assertEqual(Comment.objects.count(), 0)
 
@@ -121,6 +138,7 @@ class FruitSiteTests(TestCase):
         self.client.login(username="bob", password=PW)
         self.assertEqual(self.client.post(reverse("delete_rating", args=[rating.pk])).status_code, 403)
         self.client.login(username="szef", password=PW)
+        pass_2fa(self.client, self.admin)
         self.client.post(reverse("delete_rating", args=[rating.pk]))
         self.assertEqual(Rating.objects.count(), 0)
 
@@ -935,6 +953,8 @@ class SessionMonitorTests(SecurityTestCase):
     def login(self, user=None, ua="Firefox"):
         client = self.client_class(HTTP_USER_AGENT=ua)
         client.post(reverse("login"), {"username": (user or self.alice).username, "password": PW})
+        if (user or self.alice).is_staff:
+            pass_2fa(client, user)
         return client
 
     def test_stolen_cookie_from_other_browser_ends_session(self):
@@ -1034,6 +1054,7 @@ class SecurityAdminTests(SecurityTestCase):
         super().setUp()
         self.admin = self.client_class(HTTP_USER_AGENT="Firefox")
         self.admin.post(reverse("login"), {"username": "root", "password": PW})
+        pass_2fa(self.admin, self.root)
 
     def test_security_pages_render_for_staff_only(self):
         from . import audit
@@ -1125,3 +1146,350 @@ class AuditLogInjectionTests(SecurityTestCase):
             audit.log_event(audit.Kind.LOGIN_FAILED, None, username="alice\nAUDIT login user=root")
         self.assertEqual(len(logs.output), 1)
         self.assertNotIn("\n", logs.records[0].getMessage())
+
+
+# ---------------------------------------------------------------------------------------------
+# Hardening: logowanie dwuetapowe, hasła z wycieków, osobne konto bazy, security.txt
+# ---------------------------------------------------------------------------------------------
+class TwoFactorTests(SecurityTestCase):
+    def login(self, user, ua="Firefox"):
+        client = self.client_class(HTTP_USER_AGENT=ua)
+        client.post(reverse("login"), {"username": user.username, "password": PW})
+        return client
+
+    def device(self, user):
+        from . import twofactor
+        from .models import TwoFactorDevice
+
+        return TwoFactorDevice.objects.create(user=user, secret=twofactor.new_secret(), confirmed=True)
+
+    def current_code(self, device, offset=0):
+        from . import twofactor
+
+        return twofactor.code_at(device.secret, int(time.time() // twofactor.STEP) + offset)
+
+    def test_totp_matches_rfc6238_test_vectors(self):
+        import base64
+
+        from . import twofactor
+
+        secret = base64.b32encode(b"12345678901234567890").decode()  # sekret z RFC 6238, dodatek B (SHA-1)
+        self.assertEqual(twofactor.code_at(secret, 59 // 30), "287082")  # 94287082 → ostatnie 6 cyfr
+        self.assertEqual(twofactor.code_at(secret, 1111111109 // 30), "081804")
+        self.assertEqual(twofactor.matching_step(secret, "081804", now=1111111109 + 30), 1111111109 // 30)  # zegar +30 s
+        self.assertIsNone(twofactor.matching_step(secret, "081804", now=1111111109 + 90))
+        self.assertIsNone(twofactor.matching_step(secret, "abc"))
+
+    def test_admin_must_set_up_2fa_before_panel_opens(self):
+        from . import twofactor
+        from .models import SecurityEvent, TwoFactorDevice
+
+        admin = self.login(self.root)
+        r = admin.get(reverse("admin:index"))
+        self.assertRedirects(r, reverse("two_factor_setup") + "?next=/admin/", fetch_redirect_response=False)
+        for url in (reverse("security_dashboard"), reverse("home"), reverse("account_security")):
+            self.assertEqual(admin.get(url).status_code, 302, url)  # cała strona czeka na drugi krok
+        page = admin.get(reverse("two_factor_setup"))
+        self.assertContains(page, "<svg")
+        self.assertContains(page, "musi mieć logowanie dwuetapowe")
+        self.assertContains(admin.post(reverse("two_factor_setup"), {"code": "000000"}), "Kod się nie zgadza")
+        device = TwoFactorDevice.objects.get(user=self.root)
+        r = admin.post(reverse("two_factor_setup"), {"code": self.current_code(device), "next": "/admin/"})
+        self.assertContains(r, "Kody zapasowe")
+        self.assertEqual(r.content.decode().count("<li><code>"), twofactor.RECOVERY_COUNT)
+        self.assertEqual(admin.get(reverse("admin:index")).status_code, 200)
+        self.assertTrue(TwoFactorDevice.objects.get(user=self.root).confirmed)
+        self.assertTrue(self.events(SecurityEvent.Kind.TWO_FA_ENABLED).exists())
+
+    def test_code_is_required_after_password_and_works_only_once(self):
+        from .models import SecurityEvent
+
+        device = self.device(self.root)
+        admin = self.login(self.root)
+        self.assertRedirects(admin.get(reverse("admin:index")), reverse("two_factor_verify") + "?next=/admin/",
+                             fetch_redirect_response=False)
+        code = self.current_code(device)
+        r = admin.post(reverse("two_factor_verify"), {"code": code, "next": "/admin/"})
+        self.assertRedirects(r, "/admin/", fetch_redirect_response=False)
+        self.assertEqual(admin.get(reverse("security_dashboard")).status_code, 200)
+        self.assertTrue(self.events(SecurityEvent.Kind.TWO_FA_OK).exists())
+        # ten sam kod podsłuchany i użyty w drugiej przeglądarce – odrzucony
+        thief = self.login(self.root, ua="Chrome")
+        self.assertContains(thief.post(reverse("two_factor_verify"), {"code": code}), "Nieprawidłowy albo już użyty kod")
+        self.assertEqual(thief.get(reverse("admin:index")).status_code, 302)
+        # obca strona w parametrze next nie jest celem przekierowania
+        other = self.login(self.root, ua="Edge")
+        r = other.post(reverse("two_factor_verify"), {"code": self.current_code(device, 1), "next": "https://evil.example/"})
+        self.assertRedirects(r, reverse("admin:index"), fetch_redirect_response=False)
+
+    def test_five_wrong_codes_log_out(self):
+        from . import twofactor
+        from .models import SecurityEvent
+
+        self.device(self.root)
+        admin = self.login(self.root)
+        for _ in range(twofactor.MAX_FAILURES - 1):
+            self.assertContains(admin.post(reverse("two_factor_verify"), {"code": "000000"}), "Pozostało prób")
+        r = admin.post(reverse("two_factor_verify"), {"code": "000000"})
+        self.assertRedirects(r, reverse("login"), fetch_redirect_response=False)
+        self.assertRedirects(admin.get(reverse("two_factor_verify")), reverse("login") + "?next=/konto/2fa/",
+                             fetch_redirect_response=False)  # trzeba znowu podać hasło
+        self.assertEqual(self.events(SecurityEvent.Kind.TWO_FA_FAILED).count(), twofactor.MAX_FAILURES)
+        self.assertTrue(self.events(SecurityEvent.Kind.TWO_FA_LOCKOUT).exists())
+
+    def test_recovery_code_works_once(self):
+        from . import twofactor
+        from .models import SecurityEvent
+
+        device = self.device(self.root)
+        codes = twofactor.new_recovery_codes(device)
+        self.assertNotIn(codes[0], str(device.recovery_codes))  # w bazie tylko skróty
+        admin = self.login(self.root)
+        r = admin.post(reverse("two_factor_verify"), {"code": codes[0].upper(), "next": "/admin/"}, follow=True)
+        self.assertContains(r, "Zostało kodów: 9")
+        self.assertTrue(self.events(SecurityEvent.Kind.TWO_FA_RECOVERY).exists())
+        again = self.login(self.root, ua="Chrome")
+        self.assertContains(again.post(reverse("two_factor_verify"), {"code": codes[0]}), "Nieprawidłowy")
+
+    def test_regular_user_can_enable_and_disable_2fa(self):
+        from .models import SecurityEvent, TwoFactorDevice
+
+        alice = self.login(self.alice)
+        self.assertEqual(alice.get(reverse("home")).status_code, 200)  # bez 2FA – bez drugiego kroku
+        self.assertContains(alice.get(reverse("account_security")), "Włącz 2FA")
+        alice.get(reverse("two_factor_setup"))
+        device = TwoFactorDevice.objects.get(user=self.alice)
+        alice.post(reverse("two_factor_setup"), {"code": self.current_code(device)})
+        # kolejne logowanie wymaga kodu także od zwykłego użytkownika
+        later = self.login(self.alice, ua="Chrome")
+        self.assertEqual(later.get(reverse("home")).status_code, 302)
+        later.post(reverse("two_factor_verify"), {"code": self.current_code(device, 1)})
+        self.assertEqual(later.get(reverse("home")).status_code, 200)
+        # wyłączenie wymaga aktualnego kodu
+        later.post(reverse("two_factor_manage"), {"action": "disable", "code": "000000"})
+        self.assertTrue(TwoFactorDevice.objects.filter(user=self.alice).exists())
+        # kody z bieżących okien są już zużyte (ochrona przed powtórzeniem) – w teście „przesuwamy zegar”
+        TwoFactorDevice.objects.filter(pk=device.pk).update(last_step=0)
+        later.post(reverse("two_factor_manage"), {"action": "disable", "code": self.current_code(device)})
+        self.assertFalse(TwoFactorDevice.objects.filter(user=self.alice).exists())
+        self.assertTrue(self.events(SecurityEvent.Kind.TWO_FA_DISABLED).exists())
+
+    def test_admin_cannot_disable_own_2fa(self):
+        from .models import TwoFactorDevice
+
+        device = self.device(self.root)
+        admin = pass_2fa(self.login(self.root), self.root)
+        admin.post(reverse("two_factor_manage"), {"action": "disable", "code": self.current_code(device, 1)})
+        self.assertTrue(TwoFactorDevice.objects.filter(user=self.root).exists())
+
+    def test_superuser_resets_lost_2fa_and_command_does_too(self):
+        from io import StringIO
+
+        from django.core.management import call_command
+
+        from .models import SecurityEvent, TwoFactorDevice
+
+        staff = User.objects.create_user("moderator", password=PW, is_staff=True)
+        self.device(staff)
+        admin = pass_2fa(self.login(self.root), self.root)
+        admin.post(reverse("admin:auth_user_changelist"), {"action": "reset_two_factor", "_selected_action": [staff.pk]})
+        self.assertFalse(TwoFactorDevice.objects.filter(user=staff).exists())
+        self.assertEqual(self.events(SecurityEvent.Kind.TWO_FA_RESET).get().user, staff)
+        out = StringIO()
+        call_command("reset_2fa", "root", stdout=out)
+        self.assertIn("Zresetowano 2FA konta root", out.getvalue())
+        self.assertFalse(TwoFactorDevice.objects.filter(user=self.root).exists())
+
+    def test_disabled_requirement_lets_staff_in_without_code(self):
+        with override_settings(TWO_FACTOR_REQUIRED_FOR_STAFF=False):
+            admin = self.login(self.root)
+            self.assertEqual(admin.get(reverse("admin:index")).status_code, 200)
+
+
+class PwnedPasswordTests(SecurityTestCase):
+    def fake_api(self, body=None, error=None):
+        from unittest import mock
+
+        response = mock.MagicMock()
+        response.__enter__.return_value.read.return_value = (body or "").encode()
+        return mock.patch("urllib.request.urlopen", side_effect=error, return_value=response)
+
+    def lines_for(self, password, count):
+        import hashlib
+
+        digest = hashlib.sha1(password.encode(), usedforsecurity=False).hexdigest().upper()  # noqa: S324
+        return digest[:5], f"0000000000000000000000000000000000A:0\r\n{digest[5:]}:{count}\r\n"
+
+    @override_settings(PWNED_PASSWORDS_CHECK=True)
+    def test_leaked_password_is_rejected_and_only_hash_prefix_leaves_server(self):
+        from django.contrib.auth.password_validation import validate_password
+        from django.core.exceptions import ValidationError
+
+        prefix, body = self.lines_for(PW, 12345)
+        with self.fake_api(body) as urlopen, self.assertRaisesMessage(ValidationError, "wyciekach danych (12 345 razy)"):
+            validate_password(PW)
+        request = urlopen.call_args.args[0]
+        self.assertEqual(request.full_url, "https://api.pwnedpasswords.com/range/" + prefix)
+        self.assertNotIn(PW, request.full_url)
+        self.assertEqual(request.get_header("Add-padding"), "true")
+
+    @override_settings(PWNED_PASSWORDS_CHECK=True)
+    def test_unknown_password_padding_and_outage_pass(self):
+        from django.contrib.auth.password_validation import validate_password
+
+        with self.fake_api("0123456789ABCDEF0123456789ABCDEF012:5\r\n"):
+            validate_password(PW)  # nie ma w wyciekach
+        prefix, body = self.lines_for(PW, 0)
+        with self.fake_api(body):
+            validate_password(PW)  # wpis-dopełnienie (licznik 0)
+        with self.fake_api(error=OSError("brak sieci")), self.assertLogs("fruits.validators", "WARNING"):
+            validate_password(PW)  # awaria usługi nie blokuje rejestracji
+
+    @override_settings(PWNED_PASSWORDS_CHECK=True)
+    def test_signup_shows_leak_error(self):
+        _, body = self.lines_for(PW, 3)
+        with self.fake_api(body):
+            r = self.client.post(reverse("signup"), {"username": "nowy", "email": "nowy@example.com",
+                                                     "password1": PW, "password2": PW})
+        self.assertContains(r, "pojawiło się w znanych wyciekach danych")
+        self.assertFalse(User.objects.filter(username="nowy").exists())
+
+    @override_settings(PWNED_PASSWORDS_CHECK=True)
+    def test_live_check_does_not_ask_external_service(self):
+        from unittest import mock
+
+        with mock.patch("urllib.request.urlopen") as urlopen:
+            data = self.client.post(reverse("password_check"), {"password": PW}).json()
+            page = self.client.get(reverse("signup"))
+        urlopen.assert_not_called()
+        self.assertEqual(len(data["ok"]), 5)
+        self.assertContains(page, "nie może występować w znanych wyciekach danych")
+        self.assertContains(page, "sprawdzimy po wysłaniu formularza")
+
+
+class DatabaseAccountTests(SecurityTestCase):
+    def test_scram_verifier_format(self):
+        import base64
+
+        from . import dbaccess
+
+        value = dbaccess.scram_sha256("haslo-do-bazy", salt=b"0123456789abcdef")
+        self.assertEqual(value, dbaccess.scram_sha256("haslo-do-bazy", salt=b"0123456789abcdef"))
+        method, rest = value.split("$", 1)
+        self.assertEqual(method, "SCRAM-SHA-256")
+        params, keys = rest.split("$")
+        iterations, salt = params.split(":")
+        stored, server = keys.split(":")
+        self.assertEqual((iterations, base64.b64decode(salt)), ("4096", b"0123456789abcdef"))
+        self.assertEqual((len(base64.b64decode(stored)), len(base64.b64decode(server))), (32, 32))
+        self.assertNotIn("haslo", value)
+
+    def test_role_name_and_password_are_validated(self):
+        from django.db import connection
+
+        from . import dbaccess
+
+        if connection.vendor != "postgresql":
+            with self.assertRaises(RuntimeError):
+                dbaccess.ensure_app_role("owoce_app", "x" * 30, out=lambda _: None)
+            return
+        with self.assertRaises(ValueError):
+            dbaccess.ensure_app_role('owoce"; DROP TABLE x; --', "x" * 30, out=lambda _: None)
+        with self.assertRaises(ValueError):
+            dbaccess.ensure_app_role("owoce_app", "krotkie", out=lambda _: None)
+
+    def test_app_db_role_command_needs_environment(self):
+        from unittest import mock
+
+        from django.core.management import CommandError, call_command
+
+        with mock.patch.dict(os.environ, {"DJANGO_APP_DB_USER": "", "DJANGO_APP_DB_PASSWORD": ""}):
+            with self.assertRaisesMessage(CommandError, "DJANGO_APP_DB_USER"):
+                call_command("app_db_role")
+
+    def test_dashboard_and_command_show_database_account(self):
+        from io import StringIO
+
+        from django.core.management import call_command
+        from django.db import connection
+
+        admin = self.client_class(HTTP_USER_AGENT="Firefox")
+        admin.post(reverse("login"), {"username": "root", "password": PW})
+        pass_2fa(admin, self.root)
+        page = admin.get(reverse("security_dashboard"))
+        self.assertContains(page, "Konto bazy aplikacji")
+        self.assertContains(page, "Logowanie dwuetapowe (2FA)")
+        self.assertContains(page, "Hasła z wycieków")
+        out = StringIO()
+        call_command("db_privileges", stdout=out)
+        if connection.vendor == "postgresql":  # w CI łączymy się superużytkownikiem – panel ma to wykazać
+            self.assertContains(page, "za szerokie uprawnienia")
+            self.assertIn("Za szerokie uprawnienia", out.getvalue())
+            self.assertIn("cofnięte (ROLLBACK)", out.getvalue())
+        else:
+            self.assertIn("lokalnie", out.getvalue())
+
+
+class SecurityTxtTests(SecurityTestCase):
+    def test_security_txt(self):
+        r = self.client.get("/.well-known/security.txt")
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r["Content-Type"], "text/plain; charset=utf-8")
+        body = r.content.decode()
+        self.assertIn("Contact: https://github.com/hbrt-pwr/owoce/security/advisories/new", body)
+        self.assertRegex(body, r"Expires: \d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ")
+
+
+
+
+@unittest.skipUnless(_connection.vendor == "postgresql", "konta bazy są tylko w PostgreSQL (CI)")
+class DatabaseRolePostgresTests(TransactionTestCase):
+    """Na prawdziwym PostgreSQL: konto aplikacji czyta i zapisuje dane, ale nie zmieni struktury bazy."""
+    ROLE = "owoce_test_app"
+    PASSWORD = secrets.token_urlsafe(24)  # losowe przy każdym uruchomieniu – żadnego hasła w repozytorium
+
+    def tearDown(self):
+        with _connection.cursor() as cur:
+            cur.execute("SELECT 1 FROM pg_roles WHERE rolname = %s", [self.ROLE])
+            if cur.fetchone():
+                cur.execute(f"DROP OWNED BY {self.ROLE}")
+                cur.execute(f"DROP ROLE {self.ROLE}")
+
+    def connect_as_app(self):
+        import psycopg
+
+        s = _connection.settings_dict
+        conn = psycopg.connect(host=s["HOST"] or "localhost", port=s["PORT"] or 5432, dbname=s["NAME"],
+                               user=self.ROLE, password=self.PASSWORD, autocommit=True)
+        self.addCleanup(conn.close)
+        return conn
+
+    def test_app_role_can_use_data_but_not_change_schema(self):
+        from io import StringIO
+        from unittest import mock
+
+        import psycopg
+        from django.core.management import call_command
+
+        out = StringIO()
+        with mock.patch.dict(os.environ, {"DJANGO_APP_DB_USER": self.ROLE, "DJANGO_APP_DB_PASSWORD": self.PASSWORD}):
+            call_command("app_db_role", stdout=out)
+            call_command("app_db_role", stdout=out)  # drugi raz – bez błędu (wdrożenie uruchamia to za każdym razem)
+        self.assertIn("Utworzono konto bazy", out.getvalue())
+        self.assertIn("Zaktualizowano konto bazy", out.getvalue())
+
+        conn = self.connect_as_app()
+        cur = conn.cursor()
+        cur.execute("SELECT current_user")
+        self.assertEqual(cur.fetchone()[0], self.ROLE)
+        cur.execute("SELECT count(*) FROM fruits_fruit")
+        self.assertGreater(cur.fetchone()[0], 20)
+        cur.execute("INSERT INTO fruits_securityevent (created_at, kind, username, user_agent, method, path, details) "
+                    "VALUES (now(), 'login', '', '', '', '', '{}') RETURNING id")
+        self.assertTrue(cur.fetchone()[0])
+        cur.execute("UPDATE fruits_fruit SET name = name WHERE slug = 'jablko'")
+        cur.execute("DELETE FROM fruits_securityevent")
+        for sql in ("CREATE TABLE hack (id int)", "DROP TABLE django_session", "ALTER TABLE fruits_fruit ADD COLUMN x int",
+                    "SELECT * FROM django_migrations", "CREATE ROLE hacker", "TRUNCATE fruits_fruit CASCADE"):
+            with self.subTest(sql=sql), self.assertRaises(psycopg.errors.InsufficientPrivilege):
+                cur.execute(sql)
