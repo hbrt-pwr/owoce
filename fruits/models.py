@@ -239,6 +239,15 @@ class SecurityEvent(models.Model):
         RATE_LIMITED = "rate_limited", "przekroczenie limitu żądań"
         CSRF_FAILURE = "csrf_failure", "odrzucony formularz (CSRF)"
         CSP_VIOLATION = "csp_violation", "naruszenie CSP w przeglądarce"
+        # Logowanie dwuetapowe (fruits/twofactor.py)
+        TWO_FA_ENABLED = "2fa_enabled", "włączenie 2FA"
+        TWO_FA_DISABLED = "2fa_disabled", "wyłączenie 2FA"
+        TWO_FA_OK = "2fa_ok", "logowanie – poprawny kod 2FA"
+        TWO_FA_FAILED = "2fa_failed", "błędny kod 2FA"
+        TWO_FA_LOCKOUT = "2fa_lockout", "wylogowanie po błędnych kodach 2FA"
+        TWO_FA_RECOVERY = "2fa_recovery_used", "logowanie kodem zapasowym 2FA"
+        TWO_FA_CODES = "2fa_codes_regenerated", "nowe kody zapasowe 2FA"
+        TWO_FA_RESET = "2fa_reset", "reset 2FA przez administratora"
 
     created_at = models.DateTimeField("czas", auto_now_add=True, db_index=True)
     kind = models.CharField("zdarzenie", max_length=32, choices=Kind.choices, db_index=True)
@@ -343,3 +352,26 @@ class RateCounter(models.Model):
     class Meta:
         verbose_name = "licznik limitu żądań"
         verbose_name_plural = "liczniki limitów żądań"
+
+
+class TwoFactorDevice(models.Model):
+    """Aplikacja uwierzytelniająca (TOTP, RFC 6238) przypisana do konta – drugi krok logowania (fruits/twofactor.py).
+
+    Kody zapasowe są przechowywane wyłącznie jako skróty SHA-256 – w bazie nie ma ich jawnej postaci.
+    """
+    user = models.OneToOneField(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="two_factor",
+                                verbose_name="użytkownik")
+    secret = models.CharField("sekret TOTP (base32)", max_length=64)
+    confirmed = models.BooleanField("potwierdzone", default=False)
+    created_at = models.DateTimeField("utworzono", auto_now_add=True)
+    confirmed_at = models.DateTimeField("włączono", null=True, blank=True)
+    # Numer 30-sekundowego okna ostatnio przyjętego kodu – ten sam kod nie zadziała drugi raz (ochrona przed powtórzeniem).
+    last_step = models.BigIntegerField(default=0)
+    recovery_codes = models.JSONField("kody zapasowe (skróty)", default=list, blank=True)
+
+    class Meta:
+        verbose_name = "logowanie dwuetapowe (2FA)"
+        verbose_name_plural = "logowanie dwuetapowe (2FA)"
+
+    def __str__(self):
+        return f"2FA {self.user}"

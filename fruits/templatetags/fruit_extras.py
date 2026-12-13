@@ -1,7 +1,12 @@
 from django import template
-from django.contrib.auth.password_validation import password_validators_help_texts
+from django.contrib.auth.password_validation import get_default_password_validators
 
 register = template.Library()
+
+
+def live_validators():
+    """Walidatory sprawdzane na żywo w trakcie pisania (bez tych, które pytają zewnętrzne usługi)."""
+    return [v for v in get_default_password_validators() if getattr(v, "live_check", True)]
 
 
 @register.inclusion_tag("registration/_password_rules.html")
@@ -11,7 +16,8 @@ def password_rules(password_field, confirm_field, username="", email=""):
     Teksty i kolejność biorą się z AUTH_PASSWORD_VALIDATORS, tak samo jak w widoku password_check.
     """
     return {
-        "rules": password_validators_help_texts(),
+        "rules": [v.get_help_text() for v in live_validators()],
+        "server_rules": [v.get_help_text() for v in get_default_password_validators() if not getattr(v, "live_check", True)],
         "password_id": password_field.auto_id,
         "confirm_id": confirm_field.auto_id,
         "username": username,  # przy resecie hasła nie ma pól username/email – bierzemy je z konta

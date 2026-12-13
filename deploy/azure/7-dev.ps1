@@ -76,8 +76,9 @@ Grant-Role (Get-AzValue containerapp job show -g $Rg -n $DevJob --query identity
 
 Write-Host "== Sekrety dev: nowy DJANGO_SECRET_KEY, adres bazy $DevDb (nic nie jest wyświetlane ani zapisywane)"
 # Konto bazy to to samo konto administratora co na produkcji (krok 2) – inna baza na tym samym serwerze.
+# Bierzemy je z sekretu zadania migracji: sama aplikacja po kroku 9 łączy się już ograniczonym kontem owoce_app.
 # Hasło składa się tylko z liter i cyfr, więc bezpiecznie przechodzi przez az.cmd.
-$ProdUrl = Get-AzValue containerapp secret show -g $Rg -n $App --secret-name database-url --query value
+$ProdUrl = Get-AzValue containerapp job secret show -g $Rg -n $Job --secret-name database-url --query value
 # ${...}, bo w PowerShellu „?” może być częścią nazwy zmiennej ("$DevDb?" to pusta zmienna DevDb?).
 $DevUrl = $ProdUrl -replace "/${PgDb}\?", "/${DevDb}?"
 if ($DevUrl -eq $ProdUrl -or $DevUrl -notmatch "/$DevDb\?") { throw "Nieoczekiwany format adresu bazy produkcji – nie ustawiam sekretów dev." }
@@ -97,5 +98,6 @@ Invoke-AzRetry containerapp update -g $Rg -n $DevApp --set-env-vars @SecretEnv `
 Write-Host ""
 Write-Host "Gotowe. Adres techniczny dev: https://$Fqdn (aplikacja zacznie działać po pierwszym wdrożeniu z CD)."
 Write-Host "Następne kroki:"
+Write-Host "  0. po pierwszym wdrożeniu na dev: .\deploy\azure\9-konto-bazy.ps1 -Dev (osobne konto bazy aplikacji)"
 Write-Host "  1. powershell -ExecutionPolicy Bypass -File .\deploy\azure\4-domena.ps1 -Domain $DevDomain -AppName $DevApp"
 Write-Host "  2. powershell -ExecutionPolicy Bypass -File .\deploy\azure\6-cicd.ps1"

@@ -6,6 +6,20 @@
   {% if failed_logins %}<strong>Nieudanych prób logowania w ostatnich 30 dniach: {{ failed_logins }}.</strong>
   Jeśli to nie Ty – <a href="{% url 'password_change' %}">zmień hasło</a>.{% endif %}</p>
 
+<h2>Logowanie dwuetapowe (2FA)</h2>
+{% if two_factor %}
+  <p>✅ Włączone od {{ two_factor.confirmed_at|date:"j E Y" }}. Kodów zapasowych: {{ two_factor.recovery_codes|length }}.</p>
+  <form method="post" action="{% url 'two_factor_manage' %}" class="inline">{% csrf_token %}
+    <label>Kod z aplikacji <input name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" required size="8"></label>
+    <button name="action" value="codes">Nowe kody zapasowe</button>
+    {% if not two_factor_required %}<button name="action" value="disable" data-confirm="Wyłączyć logowanie dwuetapowe?">Wyłącz 2FA</button>{% endif %}
+  </form>
+  {% if two_factor_required %}<p class="muted">Konto ma dostęp do panelu administratora, więc 2FA nie da się wyłączyć.</p>{% endif %}
+{% else %}
+  <p>Wyłączone. Po włączeniu do logowania oprócz hasła potrzebny będzie kod z aplikacji w telefonie.</p>
+  <p><a class="btn" href="{% url 'two_factor_setup' %}">Włącz 2FA</a></p>
+{% endif %}
+
 <h2>Aktywne sesje</h2>
 <table class="table">
   <tr><th>Przeglądarka</th><th>Adres IP</th><th>Zalogowano</th><th>Ostatnia aktywność</th></tr>

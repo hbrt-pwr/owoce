@@ -10,7 +10,7 @@ from django.utils import timezone
 from django.utils.html import format_html, format_html_join
 
 from . import audit, firewall, sessions
-from .models import Category, Comment, EmailConfirmation, Fruit, FruitImage, IPBlock, Rating, SecurityEvent, UserSession
+from .models import Category, Comment, EmailConfirmation, Fruit, FruitImage, IPBlock, Rating, SecurityEvent, TwoFactorDevice, UserSession
 from .netutil import client_ip, valid_ip
 
 User = get_user_model()
@@ -273,9 +273,9 @@ admin.site.unregister(User)
 @admin.register(User)
 class SecureUserAdmin(ExtraCssMixin, UserAdmin):
     """Użytkownicy: stan konta, ostatnie logowanie, aktywne sesje, blokowanie i ostatnia aktywność."""
-    list_display = ("username", "email", "status", "is_staff", "last_login", "date_joined", "sessions_count")
+    list_display = ("username", "email", "status", "is_staff", "two_factor", "last_login", "date_joined", "sessions_count")
     list_filter = ("is_active", "is_staff", "is_superuser")
-    actions = ["block", "unblock", "logout_everywhere"]
+    actions = ["block", "unblock", "logout_everywhere", "reset_two_factor"]
     readonly_fields = ("recent_activity", "last_login", "date_joined")
 
     def get_fieldsets(self, request, obj=None):
@@ -320,6 +320,24 @@ class SecureUserAdmin(ExtraCssMixin, UserAdmin):
             audit.log_event(audit.Kind.USER_UNBLOCKED, request, user=user, przez=request.user.username)
             done += 1
         self.message_user(request, f"Odblokowano kont: {done}.")
+
+    @admin.display(description="2FA", boolean=True)
+    def two_factor(self, obj):
+        return TwoFactorDevice.objects.filter(user=obj, confirmed=True).exists()
+
+    @admin.action(description="Resetuj 2FA (zgubiony telefon) i wyloguj")
+    def reset_two_factor(self, request, queryset):
+        if not request.user.is_superuser:
+            self.message_user(request, "Reset 2FA może wykonać tylko superużytkownik.", level="error")
+            return
+        done = 0
+        for user in queryset:
+            if TwoFactorDevice.objects.filter(user=user).delete()[0]:
+                ended = sessions.terminate_sessions(user=user, reason="reset 2FA", exclude=request.session.session_key)
+                audit.log_event(audit.Kind.TWO_FA_RESET, request, user=user, przez=request.user.username,
+                                zakonczone_sesje=ended)
+                done += 1
+        self.message_user(request, f"Zresetowano 2FA kont: {done}. Przy następnym logowaniu skonfigurują je od nowa.")
 
     @admin.action(description="Wyloguj ze wszystkich urządzeń")
     def logout_everywhere(self, request, queryset):
