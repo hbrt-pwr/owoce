@@ -3,4 +3,4 @@ ruff==0.17.6
 bandit==1.9.4
 pip-audit==2.10.1
 zizmor==1.33.1
-coverage==7.17.5
+coverage==7.18.0
