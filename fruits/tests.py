@@ -187,7 +187,7 @@ class AccountTests(TestCase):
         url = reverse("password_check")
 
         def check(pw):
-            return self.client.post(url, {"password": pw}).json()["ok"]
+            return self.client.post(url, {"password": pw}).json()["ok"][:5]  # szósta: lista popularnych haseł
 
         # kolejność jak w AUTH_PASSWORD_VALIDATORS: długość ≥ 10, wielka, mała, cyfra, znak specjalny
         self.assertEqual(check("abc"), [False, False, True, False, False])
@@ -197,6 +197,9 @@ class AccountTests(TestCase):
         self.assertEqual(check("Żółć-gęśla1"), [True, True, True, True, True])  # polskie litery też się liczą
         self.assertEqual(check("Abc defgh1"), [True, True, True, True, False])  # spacja to nie znak specjalny
         self.assertEqual(check(PW), [True, True, True, True, True])
+        popular = self.client.post(url, {"password": "Password1!"}).json()["ok"]  # „password1!” z listy Django
+        self.assertFalse(popular[5])  # ASVS 6.2.4: popularne hasło spełnia reguły znaków, ale jest odrzucane
+        self.assertTrue(self.client.post(url, {"password": PW}).json()["ok"][5])
         self.assertEqual(self.client.get(url).status_code, 405)  # hasło tylko w treści POST
 
     def test_signup_enforces_password_policy(self):
@@ -206,7 +209,7 @@ class AccountTests(TestCase):
             self.assertEqual(r.status_code, 200, weak)
             self.assertTrue(r.context["form"].errors["password2"], weak)
         self.assertFalse(User.objects.filter(username="nowy").exists())
-        # podobieństwo do nazwy użytkownika i „popularne hasła” nie są już sprawdzane
+        # podobieństwo do nazwy użytkownika nie jest sprawdzane; popularne hasła tak (ASVS 6.2.4), ale to nie jest jedno z nich
         ok = "Nowy-nowy-1"
         r = self.client.post(reverse("signup"), {**data, "password1": ok, "password2": ok})
         self.assertRedirects(r, reverse("signup_done"))
@@ -1253,6 +1256,18 @@ class TwoFactorTests(SecurityTestCase):
         again = self.login(self.root, ua="Chrome")
         self.assertContains(again.post(reverse("two_factor_verify"), {"code": codes[0]}), "Nieprawidłowy")
 
+    def test_old_sha256_recovery_codes_still_work(self):
+        import hashlib
+
+        from . import twofactor
+
+        device = self.device(self.root)
+        device.recovery_codes = [hashlib.sha256(b"abcd2345").hexdigest()]  # format sprzed ASVS 6.5.2
+        device.save()
+        self.assertFalse(twofactor.use_recovery_code(device, "abcd-2346"))
+        self.assertTrue(twofactor.use_recovery_code(device, "ABCD-2345"))
+        self.assertFalse(twofactor.use_recovery_code(device, "abcd-2345"))
+
     def test_regular_user_can_enable_and_disable_2fa(self):
         from .models import SecurityEvent, TwoFactorDevice
 
@@ -1364,7 +1379,7 @@ class PwnedPasswordTests(SecurityTestCase):
             data = self.client.post(reverse("password_check"), {"password": PW}).json()
             page = self.client.get(reverse("signup"))
         urlopen.assert_not_called()
-        self.assertEqual(len(data["ok"]), 5)
+        self.assertEqual(len(data["ok"]), 6)  # 5 reguł znaków + lista popularnych haseł (bez zapytań na zewnątrz)
         self.assertContains(page, "nie może występować w znanych wyciekach danych")
         self.assertContains(page, "sprawdzimy po wysłaniu formularza")
 

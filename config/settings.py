@@ -154,6 +154,9 @@ AUTH_PASSWORD_VALIDATORS = [
     {"NAME": "fruits.validators.CharacterClassValidator", "OPTIONS": {"kind": "lower"}},
     {"NAME": "fruits.validators.CharacterClassValidator", "OPTIONS": {"kind": "digit"}},
     {"NAME": "fruits.validators.CharacterClassValidator", "OPTIONS": {"kind": "symbol"}},
+    # ASVS 5.0 6.2.4: lista 20 000 najpopularniejszych haseł wbudowana w Django – działa też bez internetu,
+    # gdy Have I Been Pwned (niżej) nie odpowiada.
+    {"NAME": "django.contrib.auth.password_validation.CommonPasswordValidator"},
 ]
 
 # Hasła z wycieków: przy rejestracji / zmianie / resecie hasła pytamy Have I Been Pwned metodą k-anonimowości

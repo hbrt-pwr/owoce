@@ -103,6 +103,10 @@ def _digest(code):
 def _matches(code, stored):
     from django.contrib.auth.hashers import PBKDF2PasswordHasher
 
+    if "$" not in stored:
+        # Kody wygenerowane przed tą zmianą (zwykły SHA-256) nadal działają, aż ich właściciel wygeneruje nowe.
+        legacy = hashlib.sha256(_normalize(code).encode()).hexdigest()
+        return hmac.compare_digest(legacy, stored)
     try:
         return PBKDF2PasswordHasher().verify(_normalize(code), stored)
     except ValueError:
