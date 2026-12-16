@@ -22,9 +22,16 @@ COPY . .
 # Pliki statyczne budowane raz, w obrazie (klucz tylko na czas budowania, prawdziwy przychodzi ze zmiennych).
 RUN DJANGO_SECRET_KEY=build-only python manage.py collectstatic --noinput
 
-# Aplikacja nie działa jako root.
-RUN useradd --create-home --uid 10001 app && chown -R app /app
+# Aplikacja nie działa jako root (CIS Docker 4.1). Bez bitów setuid/setgid w systemie (CIS Docker 4.8) – nawet
+# po włamaniu do procesu aplikacji nie ma programu, który podniósłby uprawnienia do roota.
+RUN useradd --create-home --uid 10001 app && chown -R app /app \
+    && (find / -xdev -perm /6000 -type f -exec chmod a-s {} + 2>/dev/null || true)
 USER app
+
+# CIS Docker 4.6: obraz sam mówi, czy działa (docker ps, docker compose). W Azure Container Apps tę samą rolę pełnią
+# sondy ingressu na /healthz/; HEALTHCHECK z obrazu jest tam ignorowany.
+HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
+    CMD python -c "import os,urllib.request; urllib.request.urlopen(f'http://127.0.0.1:{os.environ.get(\"PORT\",\"8000\")}/healthz/', timeout=4)"
 
 # Commit, z którego powstał obraz – pokazuje go /healthz/ i sprawdza CD. Na końcu, żeby nie unieważniać cache warstw.
 ARG APP_VERSION=dev

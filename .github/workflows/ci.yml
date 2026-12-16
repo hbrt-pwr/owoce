@@ -23,6 +23,7 @@ env:
   GITLEAKS: ghcr.io/gitleaks/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f
   GRYPE: anchore/grype:v0.122.1@sha256:661583704a253c0448ed63998b5ea2cd9d5a76ee71eedc4aed439b8ce3e93a1c
   HADOLINT: hadolint/hadolint:v2.14.0-alpine@sha256:7aba693c1442eb31c0b015c129697cb3b6cb7da589d85c7562f9deb435a6657c
+  TRIVY: aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36
   ACTIONLINT: rhysd/actionlint:1.7.12@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667
 
 jobs:
@@ -200,6 +201,16 @@ jobs:
       - name: Grype – podatności w systemie i bibliotekach obrazu
         # --only-fixed: blokują tylko podatności, na które jest już poprawka.
         run: docker run --rm -v /var/run/docker.sock:/var/run/docker.sock "$GRYPE" docker:owoce:ci --only-fixed --fail-on high
+      - name: Trivy – CIS Docker Benchmark v1.6.0
+        # Benchmark konfiguracji obrazu: kontrole automatyczne (4.1 użytkownik, 4.4 łatki, 4.6 HEALTHCHECK, 4.7, 4.9,
+        # 4.10 sekrety). Kontrole „Manual” opisuje docs/hardening.md. Niespełniona kontrola automatyczna zatrzymuje CI.
+        run: |
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock "$TRIVY" image --image-src docker \
+            --compliance docker-cis-1.6.0 --ignore-unfixed --report summary owoce:ci
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock "$TRIVY" image --image-src docker \
+            --compliance docker-cis-1.6.0 --ignore-unfixed --report summary --format json --quiet owoce:ci > cis-docker.json
+          jq -e '[.. | objects | select(has("TotalFail")) | select((.TotalFail // 0) > 0)] | length == 0' cis-docker.json \
+            || { echo "::error::Obraz nie spełnia kontroli CIS Docker Benchmark (tabela wyżej)."; exit 1; }
       - name: Zapis obrazu
         run: docker save owoce:ci | gzip > owoce.tar.gz
       # Ten sam plik skanuje DAST i wdraża CD – na produkcję trafia dokładnie to, co zostało sprawdzone.

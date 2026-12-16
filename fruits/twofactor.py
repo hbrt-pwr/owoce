@@ -84,8 +84,33 @@ def grouped(secret):
 
 
 # --- kody zapasowe ---
+# ASVS 5.0 6.5.2: kod zapasowy ma mniej niż 112 bitów entropii (40), więc przechowujemy go jak hasło – PBKDF2-SHA256
+# z osobną losową solą. Mniej iteracji niż przy hasłach (10 kodów sprawdzanych naraz), ale nadal tysiące razy wolniej
+# niż zwykły skrót – a przy 40 bitach i soli łamanie całej puli kodów jest nieopłacalne.
+RECOVERY_ITERATIONS = 120_000
+
+
+def _normalize(code):
+    return code.replace("-", "").replace(" ", "").strip().lower()
+
+
 def _digest(code):
-    return hashlib.sha256(code.replace("-", "").strip().lower().encode()).hexdigest()
+    from django.contrib.auth.hashers import PBKDF2PasswordHasher
+
+    return PBKDF2PasswordHasher().encode(_normalize(code), secrets.token_hex(12), iterations=RECOVERY_ITERATIONS)
+
+
+def _matches(code, stored):
+    from django.contrib.auth.hashers import PBKDF2PasswordHasher
+
+    if "$" not in stored:
+        # Kody wygenerowane przed tą zmianą (zwykły SHA-256) nadal działają, aż ich właściciel wygeneruje nowe.
+        legacy = hashlib.sha256(_normalize(code).encode()).hexdigest()
+        return hmac.compare_digest(legacy, stored)
+    try:
+        return PBKDF2PasswordHasher().verify(_normalize(code), stored)
+    except ValueError:
+        return False
 
 
 def new_recovery_codes(device):
@@ -103,12 +128,14 @@ def use_recovery_code(device, code):
     """Zużywa kod zapasowy (atomowo – ten sam kod nie zadziała w dwóch równoległych żądaniach)."""
     from .models import TwoFactorDevice
 
-    wanted = _digest(code)
+    if len(_normalize(code)) != 8:
+        return False
     with transaction.atomic():
         locked = TwoFactorDevice.objects.select_for_update().get(pk=device.pk)
-        if wanted not in locked.recovery_codes:
+        used = next((stored for stored in locked.recovery_codes if _matches(code, stored)), None)
+        if used is None:
             return False
-        locked.recovery_codes = [c for c in locked.recovery_codes if c != wanted]
+        locked.recovery_codes = [c for c in locked.recovery_codes if c != used]
         locked.save(update_fields=["recovery_codes"])
         device.recovery_codes = locked.recovery_codes
     return True
