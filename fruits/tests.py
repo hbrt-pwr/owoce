@@ -1243,7 +1243,9 @@ class TwoFactorTests(SecurityTestCase):
 
         device = self.device(self.root)
         codes = twofactor.new_recovery_codes(device)
-        self.assertNotIn(codes[0], str(device.recovery_codes))  # w bazie tylko skróty
+        self.assertNotIn(codes[0].replace("-", ""), str(device.recovery_codes))  # w bazie tylko skróty
+        self.assertTrue(all(c.startswith("pbkdf2_sha256$120000$") for c in device.recovery_codes))  # ASVS 6.5.2: z solą
+        self.assertEqual(len({c.split("$")[2] for c in device.recovery_codes}), 10)  # każdy kod ma własną sól
         admin = self.login(self.root)
         r = admin.post(reverse("two_factor_verify"), {"code": codes[0].upper(), "next": "/admin/"}, follow=True)
         self.assertContains(r, "Zostało kodów: 9")
